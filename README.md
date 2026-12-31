@@ -269,6 +269,10 @@ docker build -t rag-upload-service .
 
 The build enforces Maven 3.9 or newer. The wrapper takes care of that.
 
+Every pull request and every push to `main` runs the same `./mvnw verify` (tests and the
+formatting check) and a Docker image build on GitHub Actions (`.github/workflows/ci.yml`). Run
+`./mvnw spotless:apply` before you push if the formatting check fails.
+
 ## API
 
 Swagger UI is at http://localhost:8080/swagger-ui.html and the OpenAPI document at
