@@ -1,310 +1,200 @@
 # RAG Upload Service
 
-Spring Boot service for securely managing the PDF upload lifecycle. This service owns upload metadata, S3 upload coordination, upload status, validation, logging, and upload-completed event publication.
+Spring Boot service that receives PDF uploads, stores them in Amazon S3, keeps upload metadata in
+OpenSearch, and tells `rag-document-processing-service` that a new file is ready by sending a
+message to the `document-uploaded` SQS queue.
 
-It does not perform PDF text extraction, chunking, embedding generation, vector database writes, or LLM/chat operations. Those belong in separate ingestion and AI services.
+It does not extract text, chunk, embed or answer questions. Those steps belong to the other
+services of the Document RAG Platform.
 
-## Features
+## Where it fits
 
-- Upload PDFs to Amazon S3.
-- Store upload metadata in OpenSearch.
-- Support backend upload, direct browser-to-S3 upload, and multipart browser-to-S3 upload.
-- Validate PDF file type, size, and required metadata.
-- Track upload lifecycle status: `PENDING`, `UPLOADING`, `UPLOADED`, `FAILED`.
-- Support idempotent initiate requests through `idempotencyKey`.
-- Publish an `UPLOAD_COMPLETED` lifecycle event after successful upload completion.
-- Provide structured JSON logs with request correlation IDs.
-- Expose health, info, and metrics through Spring Boot Actuator.
-- Expose OpenAPI documentation through Swagger UI.
+```text
+client / rag-ui ──► rag-upload-service ──► S3 bucket (the PDF)
+                          │
+                          └─► SQS document-uploaded ──► rag-document-processing-service
+```
 
-## Tech Stack
-
-- Java 21+
-- Spring Boot 3.4
-- Maven 3.9+
-- Amazon S3
-- OpenSearch
-- Spring Validation
-- Spring Actuator
-- Springdoc OpenAPI
-- Spring Boot console logging locally
-- Optional CloudWatch Logs appender
+The `fileId` this service returns is the document id used by every other service, so the same id
+works for status checks, reprocessing and scoping a question to one document.
 
 ## Prerequisites
 
-Install:
+| Tool | Version | Needed for |
+| --- | --- | --- |
+| JDK | 21 | Building and running from source |
+| Maven | none to install | The Maven wrapper (`./mvnw`, `mvnw.cmd`) downloads Maven 3.9 |
+| Docker with Docker Compose v2 | Docker 24+ | Running the platform or the local infrastructure |
+| curl | any | The smoke test below |
 
-- JDK 21 or newer.
-- Maven 3.9.0 or newer.
-- AWS credentials configured through the default AWS SDK credential chain.
-- An S3 bucket for uploaded PDFs.
-- An OpenSearch instance for metadata storage.
+The service needs these at runtime:
 
-AWS credentials can come from any standard AWS SDK source:
+- an S3 bucket (LocalStack locally),
+- an SQS queue named `document-uploaded` (LocalStack locally),
+- OpenSearch 2.x for upload metadata.
 
-- Environment variables: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optional `AWS_SESSION_TOKEN`.
-- AWS profile files under `~/.aws`.
-- IAM role when running on AWS infrastructure.
+## Quick start
 
-## Required Infrastructure
+### Option 1: run the whole platform (recommended)
 
-For local platform runs, the parent `document-rag-platform/docker-compose.yml` provides LocalStack, OpenSearch, and the downstream Document Processing Service URL. The service runs with:
+From the parent `document-rag-platform` folder:
 
-```text
-SPRING_PROFILES_ACTIVE=local
+```bash
+docker compose up -d --build
 ```
 
-For higher environments such as dev, staging, or production, run with:
+This service is then on http://localhost:8080. The parent README explains the rest of the stack.
 
-```text
-SPRING_PROFILES_ACTIVE=prod
+### Option 2: run this service on its own
+
+This folder has its own `docker-compose.yml` with only what this service needs: LocalStack
+(S3 bucket `documents` and the SQS queues, created by `localstack/init/ready.d/init-aws.sh`) and
+OpenSearch. You don't need the parent folder or any other service.
+
+1. Start the infrastructure:
+
+   ```bash
+   docker compose up -d
+   docker compose ps      # wait until localstack and opensearch show "healthy"
+   ```
+
+2. Run the service from source with the `local` profile (the default). It already points at
+   LocalStack on `localhost:4566` and OpenSearch on `localhost:9200`.
+
+   Linux or macOS:
+
+   ```bash
+   export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test
+   ./mvnw spring-boot:run -Dspring-boot.run.profiles=local
+   ```
+
+   Windows PowerShell:
+
+   ```powershell
+   $env:AWS_ACCESS_KEY_ID = "test"; $env:AWS_SECRET_ACCESS_KEY = "test"
+   .\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=local"
+   ```
+
+   In IntelliJ IDEA, set the active profile to `local` and add the two variables to the run
+   configuration.
+
+   To run the service in Docker too, instead of from source:
+   `docker compose --profile app up -d --build`.
+
+3. Check it is up: `curl http://localhost:8080/actuator/health` should return `{"status":"UP"...}`.
+
+4. Follow [Test it](#test-it). The upload event stays on the `document-uploaded` queue, because
+   no processing service is reading it. That is how you check this service alone.
+
+5. Stop everything and delete the data: `docker compose down -v`.
+
+### Option 3: run with no Docker at all
+
+Useful for front-end work. Metadata is kept in memory, files are written to
+`./data/uploads`, and the upload event is only logged:
+
+```bash
+AWS_S3_ENABLED=false OPENSEARCH_ENABLED=false DOCUMENT_PROCESSING_PUBLISHER=logging \
+  ./mvnw spring-boot:run
 ```
 
-Do not point this service at LocalStack in higher environments. Leave `AWS_S3_ENDPOINT` empty or unset so the AWS SDK uses the real AWS S3 endpoint for the configured region.
+PowerShell:
 
-### Amazon S3
-
-Create a bucket and provide its name through `AWS_S3_BUCKET`.
-
-The service writes PDFs into object keys shaped like:
-
-```text
-{fileId}/{normalized-file-name}.pdf
+```powershell
+$env:AWS_S3_ENABLED = "false"; $env:OPENSEARCH_ENABLED = "false"; $env:DOCUMENT_PROCESSING_PUBLISHER = "logging"
+.\mvnw.cmd spring-boot:run
 ```
 
-### OpenSearch
-
-The service stores metadata in the `files` index.
-
-The service automatically checks for this index at startup and creates it if it is missing. If OpenSearch is temporarily unavailable during startup, the application logs a warning and continues running. Upload metadata operations still require OpenSearch to be available when the API is called.
-
-The auto-created index uses this mapping:
-
-```json
-PUT /files
-{
-  "mappings": {
-    "properties": {
-      "fileId": { "type": "keyword" },
-      "bookId": { "type": "keyword" },
-      "title": { "type": "text" },
-      "fileName": { "type": "keyword" },
-      "s3Key": { "type": "keyword" },
-      "uploadId": { "type": "keyword" },
-      "contentType": { "type": "keyword" },
-      "size": { "type": "long" },
-      "status": { "type": "keyword" },
-      "strategy": { "type": "keyword" },
-      "uploadedBy": { "type": "keyword" },
-      "idempotencyKey": { "type": "keyword" },
-      "createdAt": { "type": "date" },
-      "updatedAt": { "type": "date" }
-    }
-  }
-}
-```
-
-The idempotency lookup requires `idempotencyKey` to be searchable as a keyword field. The startup initializer configures that automatically.
-
-### Document Processing Service
-
-The upload service calls the Document Processing Service after a successful upload. In higher environments, deploy `rag-document-processing-service` first or expose it through an internal load balancer/service DNS name.
-
-Configure:
-
-```text
-DOCUMENT_PROCESSING_BASE_URL=https://document-processing.internal.example.com
-```
-
-Use an internal network URL when possible. Public internet exposure is not required for service-to-service traffic.
-
-### CloudWatch Logs
-
-Console logging is the default local behavior. If CloudWatch logging is enabled for a higher environment, create the log group and allow the runtime IAM role to write log events.
-
-Required permissions when CloudWatch logging is used:
-
-```text
-logs:CreateLogStream
-logs:PutLogEvents
-logs:DescribeLogStreams
-```
-
-Configure:
-
-```text
-CLOUDWATCH_LOG_GROUP=/document-rag-platform/rag-upload-service
-CLOUDWATCH_LOG_STREAM=prod
-```
-
-## Higher Environment Configuration
-
-Minimum production variables:
-
-```text
-SPRING_PROFILES_ACTIVE=prod
-SERVER_PORT=8080
-
-AWS_REGION=us-east-1
-AWS_S3_BUCKET=documents-prod
-AWS_S3_ENDPOINT=
-AWS_S3_PATH_STYLE_ACCESS_ENABLED=false
-
-OPENSEARCH_ENABLED=true
-OPENSEARCH_URIS=https://opensearch-prod.example.com
-OPENSEARCH_USERNAME=<from-secret>
-OPENSEARCH_PASSWORD=<from-secret>
-
-DOCUMENT_PROCESSING_PUBLISHER=sqs
-DOCUMENT_UPLOADED_QUEUE_URL=https://sqs.us-east-1.amazonaws.com/<account-id>/document-uploaded
-
-CLOUDWATCH_LOG_STREAM=prod
-```
-
-AWS credentials should come from the hosting platform, not hardcoded variables:
-
-- ECS task role.
-- EKS IRSA/service account role.
-- EC2 instance profile.
-- CI/CD or secret manager only when a role is not available.
-
-Required AWS permissions:
-
-```text
-s3:PutObject
-s3:GetObject
-sqs:SendMessage (on the document-uploaded queue)
-s3:HeadObject
-s3:AbortMultipartUpload
-s3:CreateMultipartUpload
-s3:UploadPart
-s3:CompleteMultipartUpload
-```
-
-Production notes:
-
-- Use private networking for OpenSearch and downstream service calls.
-- Use TLS endpoints for OpenSearch and internal service URLs.
-- Keep S3 bucket names environment-specific, for example `documents-dev`, `documents-staging`, and `documents-prod`.
-- Do not set `AWS_ACCESS_KEY_ID=test`, `AWS_SECRET_ACCESS_KEY=test`, or LocalStack endpoint values outside local development.
+Only the backend upload strategy (files up to 10 MB) works in this mode, because presigned S3 URLs
+need S3.
 
 ## Configuration
 
-Configuration is loaded from `src/main/resources/application.properties`. Most settings can be overridden with environment variables.
+Settings live in `src/main/resources/application.properties`, with profile overrides in
+`application-local.properties` and `application-prod.properties`. Every setting can be overridden
+with an environment variable.
 
-| Environment variable | Default | Purpose |
+Copy `.env.example` to `.env` to keep your own values. Spring Boot does not read `.env` by itself,
+so load it into your shell first (`set -a; . ./.env; set +a` in bash) or use your IDE's env file
+support. `.env` is git-ignored.
+
+| Variable | Default (`local` profile) | Purpose |
 | --- | --- | --- |
-| `AWS_REGION` | `us-east-1` | AWS region for S3 and CloudWatch Logs. |
-| `AWS_S3_ENABLED` | `true` | Enables S3 client and presigner beans. |
-| `AWS_S3_BUCKET` | empty | Required S3 bucket name. |
-| `OPENSEARCH_ENABLED` | `true` | Enables OpenSearch metadata repository. |
-| `OPENSEARCH_SCHEME` | `http` | OpenSearch scheme. |
-| `OPENSEARCH_HOST` | `localhost` | OpenSearch host. |
-| `OPENSEARCH_PORT` | `9200` | OpenSearch port. |
-| `OPENSEARCH_USERNAME` | empty | Optional OpenSearch username. |
-| `OPENSEARCH_PASSWORD` | empty | Optional OpenSearch password. |
-| `UPLOAD_SMALL_FILE_MAX_BYTES` | `10485760` | Max size for backend upload strategy, default 10 MB. |
-| `UPLOAD_MULTIPART_MIN_BYTES` | `104857600` | Minimum size for multipart upload strategy, default 100 MB. |
-| `UPLOAD_MULTIPART_PART_SIZE_BYTES` | `10485760` | Multipart part size, default 10 MB. |
-| `UPLOAD_PRESIGNED_URL_EXPIRATION_MINUTES` | `15` | Presigned URL expiry window. |
-| `UPLOAD_MAX_FILE_SIZE_BYTES` | `1048576000` | Max accepted PDF size, default 1 GB. |
-| `CLOUDWATCH_LOG_GROUP` | `/document-rag-platform/rag-upload-service` | CloudWatch log group. |
-| `CLOUDWATCH_LOG_STREAM` | `local` | CloudWatch log stream. |
+| `SPRING_PROFILES_ACTIVE` | `local` | `local` for LocalStack and local OpenSearch, `prod` for real AWS |
+| `SERVER_PORT` | `8080` | HTTP port |
+| `AWS_REGION` | `us-east-1` | Region for S3, SQS and CloudWatch Logs |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | none | Use `test` / `test` for LocalStack. In AWS, use an IAM role instead |
+| `AWS_S3_ENABLED` | `true` | `false` stores files on local disk instead of S3 |
+| `AWS_S3_BUCKET` | `documents` | Bucket for uploaded PDFs |
+| `AWS_S3_ENDPOINT` | `http://localhost:4566` | S3 endpoint override. Leave empty in AWS |
+| `AWS_S3_PUBLIC_ENDPOINT` | empty | Host used in presigned URLs when the browser reaches S3 at a different address than the service, as in Docker (`http://localhost:4566`) |
+| `AWS_S3_PATH_STYLE_ACCESS_ENABLED` | `true` | Path-style S3 URLs, needed for LocalStack |
+| `AWS_SQS_ENDPOINT` | `http://localhost:4566` | SQS endpoint override. Leave empty in AWS |
+| `DOCUMENT_PROCESSING_PUBLISHER` | `sqs` | How processing is triggered: `sqs`, `http` (calls the processing API directly) or `logging` (no trigger) |
+| `DOCUMENT_UPLOADED_QUEUE_URL` | `http://localhost:4566/000000000000/document-uploaded` | Queue the upload event goes to |
+| `DOCUMENT_PROCESSING_BASE_URL` | `http://localhost:8081` | Processing service URL, used only with the `http` publisher |
+| `DOCUMENT_PROCESSING_LANGUAGE` | `en` | Language sent with each document |
+| `OPENSEARCH_ENABLED` | `true` | `false` keeps metadata in memory |
+| `OPENSEARCH_URIS` | `http://localhost:9200` | OpenSearch address |
+| `OPENSEARCH_USERNAME` / `OPENSEARCH_PASSWORD` | empty | OpenSearch credentials, if security is on |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:3000,http://localhost:5173` | Origins allowed to call the API from a browser |
+| `UPLOAD_SMALL_FILE_MAX_BYTES` | `10485760` (10 MB) | Largest file sent through the service itself |
+| `UPLOAD_MULTIPART_MIN_BYTES` | `104857600` (100 MB) | Smallest file that uses S3 multipart upload |
+| `UPLOAD_MULTIPART_PART_SIZE_BYTES` | `10485760` (10 MB) | Multipart part size |
+| `UPLOAD_PRESIGNED_URL_EXPIRATION_MINUTES` | `15` | How long presigned URLs stay valid |
+| `UPLOAD_MAX_FILE_SIZE_BYTES` | `1048576000` (1 GB) | Largest accepted PDF |
+| `STORAGE_LOCAL_DIRECTORY` | `./data/uploads` | Folder used when `AWS_S3_ENABLED=false` |
+| `CLOUDWATCH_LOG_GROUP` / `CLOUDWATCH_LOG_STREAM` | `/document-rag-platform/rag-upload-service` / `local` | Used only with the `cloudwatch` profile |
 
-Spring multipart limits are configured as:
+Spring's own multipart limit is 100 MB (`spring.servlet.multipart.max-file-size`). Raise it too if
+you raise `UPLOAD_SMALL_FILE_MAX_BYTES` above 100 MB.
 
-```properties
-spring.servlet.multipart.max-file-size=100MB
-spring.servlet.multipart.max-request-size=100MB
+## Test it
+
+With the service running and LocalStack up, use any PDF under 10 MB. The commands are for bash
+(on Windows, use Git Bash or WSL):
+
+```bash
+FILE=test.pdf
+SIZE=$(wc -c < "$FILE")
+
+# 1. Create the upload record. The response holds fileId and strategy (BACKEND for small files).
+curl -s -X POST http://localhost:8080/api/uploads/initiate \
+  -H 'Content-Type: application/json' \
+  -d "{\"bookId\":\"book-1\",\"title\":\"Test\",\"fileName\":\"$FILE\",\"contentType\":\"application/pdf\",
+       \"size\":$SIZE,\"uploadedBy\":\"me\",\"idempotencyKey\":\"try-$(date +%s)\"}"
+
+# 2. Send the file. Use the fileId from step 1.
+curl -s -X POST http://localhost:8080/api/uploads/<fileId>/content -F "file=@$FILE;type=application/pdf"
+
+# 3. The status is now UPLOADED.
+curl -s http://localhost:8080/api/uploads/<fileId>
 ```
 
-If `UPLOAD_SMALL_FILE_MAX_BYTES` is raised above 100 MB, also raise these Spring multipart values.
+Check that the message reached the queue (it will already be gone if the processing service is
+running and picked it up):
 
-## Local Setup
-
-From the project root:
-
-```powershell
-cd C:\Users\ASUS\OneDrive\Desktop\mycodes\document-rag-platform\rag-upload-service
+```bash
+docker compose exec localstack awslocal sqs get-queue-attributes \
+  --queue-url http://localhost:4566/000000000000/document-uploaded \
+  --attribute-names ApproximateNumberOfMessages
 ```
 
-Set required environment variables in PowerShell:
+## Build, test and format
 
-```powershell
-$env:AWS_REGION = "us-east-1"
-$env:AWS_S3_BUCKET = "your-s3-bucket-name"
-$env:OPENSEARCH_HOST = "localhost"
-$env:OPENSEARCH_PORT = "9200"
-$env:OPENSEARCH_SCHEME = "http"
+```bash
+./mvnw verify            # compiles, runs the tests and checks formatting
+./mvnw spotless:apply    # fixes formatting; run it before you commit
+docker build -t rag-upload-service .
 ```
 
-If OpenSearch requires authentication:
+The build enforces Maven 3.9 or newer. The wrapper takes care of that.
 
-```powershell
-$env:OPENSEARCH_USERNAME = "admin"
-$env:OPENSEARCH_PASSWORD = "your-password"
-```
+## API
 
-Run the test suite:
-
-```powershell
-mvn test
-```
-
-Run the application:
-
-```powershell
-mvn spring-boot:run
-```
-
-The service starts on the default Spring Boot port:
-
-```text
-http://localhost:8080
-```
-
-## Docker
-
-Build and run the image:
-
-```powershell
-docker build -t rag-upload-service:latest .
-docker run --rm -p 8080:8080 --name rag-upload-service rag-upload-service:latest
-```
-
-The Docker image defaults to local mode with S3 and OpenSearch disabled, so it can start immediately. See `API_DOCUMENTATION.md` for frontend/Postman examples and production Docker environment variables.
-
-## Maven Version Note
-
-The project enforces Maven `3.9.0+` in `pom.xml`.
-
-If your machine has an older Maven version, install Maven 3.9+ before running normal builds. For temporary local verification only, you can skip the enforcer:
-
-```powershell
-mvn "-Denforcer.skip=true" test
-```
-
-## API Documentation
-
-Swagger UI:
-
-```text
-http://localhost:8080/swagger-ui.html
-```
-
-OpenAPI JSON:
-
-```text
-http://localhost:8080/v3/api-docs
-```
-
-Actuator endpoints:
-
-```text
-GET http://localhost:8080/actuator/health
-GET http://localhost:8080/actuator/info
-GET http://localhost:8080/actuator/metrics
-```
+Swagger UI is at http://localhost:8080/swagger-ui.html and the OpenAPI document at
+http://localhost:8080/v3/api-docs. `API_DOCUMENTATION.md` has front-end and Postman examples.
+Health, info and metrics are under `/actuator`.
 
 ## Endpoint Structure
 
@@ -591,17 +481,28 @@ If the same key is sent with different metadata, the service returns `409 Confli
 
 This prevents accidental duplicate upload records during client retries.
 
-## Upload Completed Event
+## Upload event
 
-After a successful backend, direct S3, or multipart completion, the service calls `UploadEventPublisher.publishUploadCompleted`.
+After a backend, direct S3 or multipart upload completes, the service sends this message to
+`DOCUMENT_UPLOADED_QUEUE_URL`. It retries up to 3 times if SQS is briefly unavailable, and the
+upload is only marked `UPLOADED` once the message is sent.
 
-The current implementation logs:
-
-```text
-eventType=UPLOAD_COMPLETED fileId={fileId} bookId={bookId} s3Key={s3Key}
+```json
+{
+  "documentId": "d8d2fd6b-9d11-4374-b353-ff9829d3471a",
+  "fileName": "distributed-systems.pdf",
+  "contentType": "application/pdf",
+  "sizeBytes": 1048576,
+  "s3Bucket": "documents",
+  "s3Key": "d8d2fd6b-9d11-4374-b353-ff9829d3471a/distributed-systems.pdf",
+  "checksum": "<sha-256 hex>",
+  "language": "en",
+  "uploadedAt": "2026-07-15T12:01:00Z"
+}
 ```
 
-In production, this abstraction can be replaced with an implementation that publishes to SNS, SQS, EventBridge, Kafka, or another ingestion trigger.
+If the queue URL ends in `.fifo`, the message group id and deduplication id are both the
+`fileId`.
 
 ## Logging
 
@@ -628,15 +529,54 @@ logging.cloudwatch.log-group
 logging.cloudwatch.log-stream
 ```
 
-## Out of Scope
+## Troubleshooting
 
-This upload service must not own:
+| What you see | What to check |
+| --- | --- |
+| `Unable to load credentials from any of the providers` at startup or on upload | Set `AWS_ACCESS_KEY_ID=test` and `AWS_SECRET_ACCESS_KEY=test` for LocalStack, or configure real AWS credentials |
+| `app.document-processing.queue-url must be set when the publisher is sqs` | Set `DOCUMENT_UPLOADED_QUEUE_URL`, or use `DOCUMENT_PROCESSING_PUBLISHER=logging` |
+| `QueueDoesNotExist` or `NoSuchBucket` | LocalStack's init script did not run. Check `docker compose logs localstack` for `created queue document-uploaded`. On Windows, make sure `localstack/init/ready.d/init-aws.sh` has LF line endings |
+| Browser upload fails with a CORS error | Add the UI's origin to `CORS_ALLOWED_ORIGINS`. For direct S3 uploads, the bucket's CORS rules come from the LocalStack init script |
+| Presigned URL points at `localstack:4566` and the browser can't open it | Set `AWS_S3_PUBLIC_ENDPOINT=http://localhost:4566` |
+| `Connection refused` to `localhost:9200` | OpenSearch is not running or not healthy yet: `docker compose ps opensearch` |
+| `409 Conflict` on initiate | The same `idempotencyKey` was used with different file details. Use a new key |
+| `Port 8080 already in use` | Stop whatever uses the port or set `SERVER_PORT` |
+| OpenSearch container keeps restarting | Give Docker at least 4 GB of memory. On Linux, run `sudo sysctl -w vm.max_map_count=262144` |
+| `port is already allocated` from `docker compose up` | Another stack (the parent's, or another service's) already uses 4566 or 9200. Stop it with `docker compose down` in that folder |
 
-- Text extraction.
-- PDF parsing.
-- Chunking.
-- Embedding generation.
-- Vector database operations.
-- LLM or chat interactions.
+## Higher environments
 
-Those responsibilities should be implemented in separate downstream services, triggered after upload completion.
+Run with `SPRING_PROFILES_ACTIVE=prod`. The `prod` profile has no local defaults, so startup
+fails if a required value is missing.
+
+```text
+SPRING_PROFILES_ACTIVE=prod
+AWS_REGION=us-east-1
+AWS_S3_BUCKET=documents-prod
+OPENSEARCH_URIS=https://opensearch-prod.example.com
+OPENSEARCH_USERNAME=<from a secret>
+OPENSEARCH_PASSWORD=<from a secret>
+DOCUMENT_PROCESSING_PUBLISHER=sqs
+DOCUMENT_UPLOADED_QUEUE_URL=https://sqs.us-east-1.amazonaws.com/<account-id>/document-uploaded
+CORS_ALLOWED_ORIGINS=https://your-ui.example.com
+```
+
+- Leave `AWS_S3_ENDPOINT`, `AWS_S3_PUBLIC_ENDPOINT` and `AWS_SQS_ENDPOINT` unset so the AWS SDK
+  uses the real endpoints, and keep `AWS_S3_PATH_STYLE_ACCESS_ENABLED=false`.
+- Give the service credentials through an IAM role (ECS task role, EKS IRSA or an EC2 instance
+  profile), never through access keys in variables.
+- IAM permissions it needs: `s3:PutObject`, `s3:GetObject`, `s3:HeadObject`,
+  `s3:CreateMultipartUpload`, `s3:UploadPart`, `s3:CompleteMultipartUpload`,
+  `s3:AbortMultipartUpload` on the bucket, and `sqs:SendMessage` on the `document-uploaded` queue.
+- Give the queue a dead-letter queue. The processing service is the consumer, so its
+  visibility timeout should be longer than one document's processing time.
+- The service creates the OpenSearch `files` index on startup if it is missing.
+- For CloudWatch Logs, add the `cloudwatch` profile and allow `logs:CreateLogStream`,
+  `logs:PutLogEvents` and `logs:DescribeLogStreams`.
+- Use private networking and TLS for OpenSearch.
+
+## Out of scope
+
+This service does not extract text, parse or chunk PDFs, create embeddings, write vectors or call
+an LLM. Those steps run in `rag-document-processing-service`, `rag-embedding-service` and
+`rag-query-service`, triggered by the upload event.
