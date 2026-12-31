@@ -54,11 +54,23 @@ public class S3Config {
         var builder =
                 S3Presigner.builder()
                         .region(Region.of(properties.getRegion()))
-                        .credentialsProvider(DefaultCredentialsProvider.builder().build());
-        if (properties.getS3().getEndpoint() != null
-                && !properties.getS3().getEndpoint().isBlank()) {
-            builder.endpointOverride(URI.create(properties.getS3().getEndpoint()));
+                        .credentialsProvider(DefaultCredentialsProvider.builder().build())
+                        .serviceConfiguration(
+                                S3Configuration.builder()
+                                        .pathStyleAccessEnabled(
+                                                properties.getS3().isPathStyleAccessEnabled())
+                                        .build());
+        String endpoint =
+                isBlank(properties.getS3().getPublicEndpoint())
+                        ? properties.getS3().getEndpoint()
+                        : properties.getS3().getPublicEndpoint();
+        if (!isBlank(endpoint)) {
+            builder.endpointOverride(URI.create(endpoint));
         }
         return builder.build();
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 }
