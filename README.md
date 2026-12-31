@@ -625,6 +625,20 @@ X-Correlation-Id: your-request-id
 Every controller and service call is timed, slow calls are logged as warnings, and upload
 start, complete and multipart complete are written as audit lines with the user and outcome.
 
+## Tracing and metrics
+
+- **Traces:** spans go over OTLP when `TRACING_EXPORT_ENABLED=true`, to
+  `OTLP_TRACING_ENDPOINT` (default `http://localhost:4318/v1/traces`).
+  `TRACING_SAMPLING_PROBABILITY` (default `1.0`) sets the share of requests traced.
+- **What is traced:** calls to other services carry the trace on. Health checks, metric scrapes
+  and login checks are left out.
+- **Logs:** each log line shows `[traceId-spanId]`.
+- **Metrics:** Prometheus metrics are at `/actuator/prometheus`, with a latency histogram for
+  every endpoint.
+
+The platform repo runs Jaeger, Prometheus and a Grafana dashboard with
+`docker compose --profile observability up -d`.
+
 ## Troubleshooting
 
 | What you see | What to check |
