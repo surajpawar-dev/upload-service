@@ -1,0 +1,31 @@
+package com.suraj.rag.upload.common.properties;
+
+import lombok.Getter;
+import lombok.Setter;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+/** Checking the tokens that rag-auth-service signs. */
+@Getter
+@Setter
+@ConfigurationProperties(prefix = "security.jwt")
+public class JwtSecurityProperties {
+
+    /** When false every request is allowed, as before login existed. */
+    private boolean enabled;
+
+    /** Expected {@code iss} claim; the same value as {@code AUTH_ISSUER} on the auth service. */
+    private String issuerUri = "http://localhost:8084";
+
+    /** Where the public keys are. Defaults to {@code <issuer-uri>/.well-known/jwks.json}. */
+    private String jwkSetUri;
+
+    /** Expected {@code aud} claim. */
+    private String audience = "rag-platform";
+
+    public String resolvedJwkSetUri() {
+        if (jwkSetUri != null && !jwkSetUri.isBlank()) {
+            return jwkSetUri;
+        }
+        return issuerUri.replaceAll("/+$", "") + "/.well-known/jwks.json";
+    }
+}

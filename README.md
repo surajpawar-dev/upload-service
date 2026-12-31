@@ -46,6 +46,7 @@ create in a real AWS account.
 | SQS dead-letter queue | `document-uploaded-dlq` | Created by the init script | Create it, then point `document-uploaded` at it |
 | OpenSearch index | `files` | Created by the service on startup | The same: the service creates it if it is missing. The OpenSearch user needs permission to create it |
 | AWS credentials | none | `test` / `test` (LocalStack accepts anything) | An IAM role on the service (ECS task role, EKS IRSA or EC2 instance profile) |
+| Auth service | `rag-auth-service` | Off locally (`SECURITY_JWT_ENABLED=false`). The parent platform turns it on and runs the auth service on port 8084 | `rag-auth-service` on an internal address. Login is on by default in `prod` |
 
 ### Environment variables you must set
 
@@ -60,6 +61,8 @@ create in a real AWS account.
 | `OPENSEARCH_USERNAME` / `OPENSEARCH_PASSWORD` | not needed | required if fine-grained access control is on | OpenSearch login |
 | `CORS_ALLOWED_ORIGINS` | optional | **required** if the UI is on another origin | The UI's address, like `https://rag.example.com` |
 | `AWS_S3_ENDPOINT` / `AWS_SQS_ENDPOINT` | LocalStack URL | **leave empty** | Endpoint overrides, for LocalStack only |
+| `SECURITY_JWT_ISSUER_URI` | not needed | **required** while login is on | The auth service's `AUTH_ISSUER`, for example `https://auth.internal.example.com` |
+| `AUTH_TOKEN_URI` / `AUTH_CLIENT_SECRET` | not needed | **required** only with `DOCUMENT_PROCESSING_PUBLISHER=http` and login on | The auth service's `/oauth2/token` and the `upload-service` secret |
 
 Everything else in [Configuration](#configuration) has a working default.
 
@@ -224,9 +227,33 @@ support. `.env` is git-ignored.
 | `UPLOAD_MAX_FILE_SIZE_BYTES` | `1048576000` (1 GB) | Largest accepted PDF |
 | `STORAGE_LOCAL_DIRECTORY` | `./data/uploads` | Folder used when `AWS_S3_ENABLED=false` |
 | `CLOUDWATCH_LOG_GROUP` / `CLOUDWATCH_LOG_STREAM` | `/document-rag-platform/rag-upload-service` / `local` | Used only with the `cloudwatch` profile |
+| `SECURITY_JWT_ENABLED` | `false` (`true` in `prod`) | Require a token from `rag-auth-service` on every API call. Health and API docs stay open |
+| `SECURITY_JWT_ISSUER_URI` | `http://localhost:8084` | Expected `iss` claim. Must equal `AUTH_ISSUER` on the auth service |
+| `SECURITY_JWT_JWK_SET_URI` | `<issuer>/.well-known/jwks.json` | Where the public keys are, when the issuer address is not reachable from this service (in Docker, `http://auth-service:8080/.well-known/jwks.json`) |
+| `SECURITY_JWT_AUDIENCE` | `rag-platform` | Expected `aud` claim |
+| `AUTH_TOKEN_URI` | `http://localhost:8084/oauth2/token` | Where this service gets its own token |
+| `AUTH_CLIENT_ID` / `AUTH_CLIENT_SECRET` | `upload-service` / empty | This service's account on the auth service. With an empty secret, calls go out without a token |
 
 Spring's own multipart limit is 100 MB (`spring.servlet.multipart.max-file-size`). Raise it too if
 you raise `UPLOAD_SMALL_FILE_MAX_BYTES` above 100 MB.
+
+## Login
+
+With `SECURITY_JWT_ENABLED=true`, every API call needs `Authorization: Bearer <token>` with a
+token signed by `rag-auth-service`. Calls come from the UI. Outgoing calls: Its own token only when `DOCUMENT_PROCESSING_PUBLISHER=http`; the SQS hand-off needs none.
+
+The service checks the signature against the auth service's public keys (fetched on the first
+request and cached, so startup does not wait for the auth service), the expiry, the issuer and
+the audience. Health checks, metrics and the API docs stay open.
+
+```bash
+TOKEN=$(curl -s -X POST http://localhost:8084/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"admin@rag.local","password":"admin12345"}' | jq -r .accessToken)
+```
+
+Then add `-H "Authorization: Bearer $TOKEN"` to the requests below. With login off (the local
+default) the requests work as they are.
 
 ## Test it
 
@@ -622,6 +649,7 @@ logging.cloudwatch.log-stream
 | `Port 8080 already in use` | Stop whatever uses the port or set `SERVER_PORT` |
 | OpenSearch container keeps restarting | Give Docker at least 4 GB of memory. On Linux, run `sudo sysctl -w vm.max_map_count=262144` |
 | `port is already allocated` from `docker compose up` | Another stack (the parent's, or another service's) already uses 4566 or 9200. Stop it with `docker compose down` in that folder |
+| `401` on every call | Login is on and the token is missing, expired (15 minutes by default) or from another issuer. Sign in again, and check that `SECURITY_JWT_ISSUER_URI` and `SECURITY_JWT_AUDIENCE` match `AUTH_ISSUER` and `AUTH_AUDIENCE` on the auth service |
 
 ## Higher environments
 
@@ -651,6 +679,10 @@ CORS_ALLOWED_ORIGINS=https://your-ui.example.com
 - For CloudWatch Logs, add the `cloudwatch` profile and allow `logs:CreateLogStream`,
   `logs:PutLogEvents` and `logs:DescribeLogStreams`.
 - Use private networking and TLS for OpenSearch.
+- **Login:** on by default in `prod`. Set `SECURITY_JWT_ISSUER_URI` (and
+  `SECURITY_JWT_JWK_SET_URI` if the issuer address is not reachable from here) to
+  `rag-auth-service`. Turn it off with `SECURITY_JWT_ENABLED=false` only inside a private
+  network.
 
 ## Out of scope
 

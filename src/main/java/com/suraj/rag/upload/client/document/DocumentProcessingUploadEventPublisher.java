@@ -3,11 +3,13 @@ package com.suraj.rag.upload.client.document;
 import com.suraj.rag.upload.common.properties.DocumentProcessingProperties;
 import com.suraj.rag.upload.common.properties.S3Properties;
 import com.suraj.rag.upload.infrastructure.opensearch.document.FileDocument;
+import com.suraj.rag.upload.infrastructure.security.ServiceTokenProvider;
 import com.suraj.rag.upload.service.UploadEventPublisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.web.client.RestTemplateBuilder;
+import org.springframework.http.HttpHeaders;
 import org.springframework.retry.annotation.Backoff;
 import org.springframework.retry.annotation.Retryable;
 import org.springframework.stereotype.Component;
@@ -29,8 +31,24 @@ public class DocumentProcessingUploadEventPublisher implements UploadEventPublis
     public DocumentProcessingUploadEventPublisher(
             RestTemplateBuilder builder,
             DocumentProcessingProperties properties,
-            S3Properties s3Properties) {
-        this.restTemplate = builder.rootUri(properties.getBaseUrl()).build();
+            S3Properties s3Properties,
+            ServiceTokenProvider serviceTokenProvider) {
+        this.restTemplate =
+                builder.rootUri(properties.getBaseUrl())
+                        .additionalInterceptors(
+                                (request, body, execution) -> {
+                                    serviceTokenProvider
+                                            .token()
+                                            .ifPresent(
+                                                    token ->
+                                                            request.getHeaders()
+                                                                    .set(
+                                                                            HttpHeaders
+                                                                                    .AUTHORIZATION,
+                                                                            "Bearer " + token));
+                                    return execution.execute(request, body);
+                                })
+                        .build();
         this.properties = properties;
         this.s3Properties = s3Properties;
     }
