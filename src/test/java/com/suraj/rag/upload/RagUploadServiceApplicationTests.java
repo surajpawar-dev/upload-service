@@ -8,7 +8,7 @@ import org.springframework.boot.test.context.SpringBootTest;
             "aws.s3.enabled=false",
             "opensearch.enabled=false",
             "spring.data.elasticsearch.repositories.enabled=false",
-            "app.document-processing.enabled=false"
+            "app.document-processing.publisher=logging"
         })
 class RagUploadServiceApplicationTests {
 

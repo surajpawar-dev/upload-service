@@ -26,6 +26,7 @@ import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.PresignedPutObjectRequest;
 import software.amazon.awssdk.services.s3.presigner.model.PresignedUploadPartRequest;
@@ -161,6 +162,12 @@ public class S3StorageService implements ObjectStorageService {
             return true;
         } catch (NoSuchKeyException ex) {
             return false;
+        } catch (S3Exception ex) {
+            // HeadObject has no response body, so a missing key arrives as a plain 404.
+            if (ex.statusCode() == 404) {
+                return false;
+            }
+            throw ex;
         }
     }
 

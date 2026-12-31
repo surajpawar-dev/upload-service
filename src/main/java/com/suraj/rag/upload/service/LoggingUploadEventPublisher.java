@@ -7,7 +7,11 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 @Component
-@ConditionalOnProperty(prefix = "app.document-processing", name = "enabled", havingValue = "false")
+@ConditionalOnProperty(
+        prefix = "app.document-processing",
+        name = "publisher",
+        havingValue = "logging")
+/** Only logs the hand-off. Processing is not started. */
 public class LoggingUploadEventPublisher implements UploadEventPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(LoggingUploadEventPublisher.class);
