@@ -1,5 +1,7 @@
 package com.suraj.rag.upload.dto;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -16,5 +18,7 @@ public class CompletedPartRequest {
     @NotNull @Positive private Integer partNumber;
 
     @Schema(description = "ETag returned by S3 for the uploaded part")
+    @JsonProperty("eTag")
+    @JsonAlias({"etag", "ETag"})
     @NotBlank private String eTag;
 }
