@@ -1,26 +1,33 @@
 package com.suraj.rag.upload.infrastructure.s3;
 
 import com.suraj.rag.upload.common.constants.ApplicationConstants;
+import com.suraj.rag.upload.common.constants.ApplicationConstants.ErrorMessage;
 import com.suraj.rag.upload.common.properties.S3Properties;
 import com.suraj.rag.upload.common.properties.UploadProperties;
 import com.suraj.rag.upload.dto.CompletedPartRequest;
+import com.suraj.rag.upload.exception.InvalidUploadRequestException;
+import com.suraj.rag.upload.exception.StorageException;
+import com.suraj.rag.upload.infrastructure.resilience.ResilienceNames;
+import com.suraj.rag.upload.infrastructure.resilience.ResilientCalls;
 import com.suraj.rag.upload.infrastructure.storage.ObjectStorageService;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.URL;
-import java.text.Normalizer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
+import java.util.function.Supplier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
+import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadRequest;
-import software.amazon.awssdk.services.s3.model.CompletedMultipartUpload;
 import software.amazon.awssdk.services.s3.model.CompletedPart;
 import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
@@ -45,36 +52,28 @@ public class S3StorageService implements ObjectStorageService {
     private final S3Presigner s3Presigner;
     private final S3Properties s3Properties;
     private final UploadProperties uploadProperties;
+    private final ResilientCalls resilientCalls;
 
     public S3StorageService(
             S3Client s3Client,
             S3Presigner s3Presigner,
             S3Properties s3Properties,
-            UploadProperties uploadProperties) {
+            UploadProperties uploadProperties,
+            ResilientCalls resilientCalls) {
         this.s3Client = s3Client;
         this.s3Presigner = s3Presigner;
         this.s3Properties = s3Properties;
         this.uploadProperties = uploadProperties;
-    }
-
-    @Override
-    public String buildObjectKey(String fileId, String fileName) {
-        return fileId + ApplicationConstants.FORWARD_SLASH + normalizeFileName(fileName);
+        this.resilientCalls = resilientCalls;
     }
 
     @Override
     public URL presignPutObject(String s3Key, String contentType) {
-        PutObjectRequest putObjectRequest =
-                PutObjectRequest.builder()
-                        .bucket(bucketName())
-                        .key(s3Key)
-                        .contentType(contentType)
-                        .build();
-
         PutObjectPresignRequest presignRequest =
                 PutObjectPresignRequest.builder()
                         .signatureDuration(signatureDuration())
-                        .putObjectRequest(putObjectRequest)
+                        .putObjectRequest(
+                                put -> put.bucket(bucketName()).key(s3Key).contentType(contentType))
                         .build();
 
         PresignedPutObjectRequest presignedRequest = s3Presigner.presignPutObject(presignRequest);
@@ -91,12 +90,10 @@ public class S3StorageService implements ObjectStorageService {
                         .contentLength(file.getSize())
                         .build();
 
-        try {
-            s3Client.putObject(
-                    request, RequestBody.fromInputStream(file.getInputStream(), file.getSize()));
-        } catch (IOException ex) {
-            throw new UncheckedIOException(ex);
-        }
+        withS3(
+                () ->
+                        s3Client.putObject(
+                                request, RequestBody.fromInputStream(open(file), file.getSize())));
     }
 
     @Override
@@ -107,7 +104,7 @@ public class S3StorageService implements ObjectStorageService {
                         .key(s3Key)
                         .contentType(contentType)
                         .build();
-        return s3Client.createMultipartUpload(request).uploadId();
+        return withS3(() -> s3Client.createMultipartUpload(request).uploadId());
     }
 
     @Override
@@ -147,28 +144,35 @@ public class S3StorageService implements ObjectStorageService {
                         .bucket(bucketName())
                         .key(s3Key)
                         .uploadId(uploadId)
-                        .multipartUpload(
-                                CompletedMultipartUpload.builder().parts(completedParts).build())
+                        .multipartUpload(upload -> upload.parts(completedParts))
                         .build();
 
-        s3Client.completeMultipartUpload(request);
+        try {
+            withS3(() -> s3Client.completeMultipartUpload(request));
+        } catch (S3Exception ex) {
+            throw new InvalidUploadRequestException(ErrorMessage.MULTIPART_PARTS_INVALID);
+        }
     }
 
     @Override
     public boolean objectExists(String s3Key) {
-        try {
-            s3Client.headObject(
-                    HeadObjectRequest.builder().bucket(bucketName()).key(s3Key).build());
-            return true;
-        } catch (NoSuchKeyException ex) {
-            return false;
-        } catch (S3Exception ex) {
-            // HeadObject has no response body, so a missing key arrives as a plain 404.
-            if (ex.statusCode() == 404) {
-                return false;
-            }
-            throw ex;
-        }
+        HeadObjectRequest request =
+                HeadObjectRequest.builder().bucket(bucketName()).key(s3Key).build();
+        return withS3(
+                () -> {
+                    try {
+                        s3Client.headObject(request);
+                        return true;
+                    } catch (NoSuchKeyException ex) {
+                        return false;
+                    } catch (S3Exception ex) {
+                        // HeadObject has no response body, so a missing key arrives as a 404.
+                        if (ex.statusCode() == HttpStatus.NOT_FOUND.value()) {
+                            return false;
+                        }
+                        throw ex;
+                    }
+                });
     }
 
     @Override
@@ -184,8 +188,31 @@ public class S3StorageService implements ObjectStorageService {
         return s3Properties.getS3().getBucketName();
     }
 
-    private String normalizeFileName(String fileName) {
-        String normalized = Normalizer.normalize(fileName, Normalizer.Form.NFKD);
-        return normalized.replaceAll("[^a-zA-Z0-9._-]", "-").toLowerCase(Locale.ROOT);
+    /**
+     * Runs an S3 call with retries and the circuit breaker. A 4xx from S3 is passed on as an {@link
+     * S3Exception}; anything else that still fails becomes a {@link StorageException}.
+     */
+    private <T> T withS3(Supplier<T> call) {
+        try {
+            return resilientCalls.call(ResilienceNames.S3, call);
+        } catch (CallNotPermittedException ex) {
+            throw new StorageException(ErrorMessage.STORAGE_CIRCUIT_OPEN, ex);
+        } catch (S3Exception ex) {
+            if (ex.statusCode() < HttpStatus.INTERNAL_SERVER_ERROR.value()
+                    && ex.statusCode() != HttpStatus.FORBIDDEN.value()) {
+                throw ex;
+            }
+            throw new StorageException(ErrorMessage.STORAGE_FAILED, ex);
+        } catch (SdkException | UncheckedIOException ex) {
+            throw new StorageException(ErrorMessage.STORAGE_FAILED, ex);
+        }
+    }
+
+    private static InputStream open(MultipartFile file) {
+        try {
+            return file.getInputStream();
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
     }
 }

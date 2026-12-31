@@ -112,9 +112,6 @@ IAM policy for this service's role:
 }
 ```
 
-Add `logs:CreateLogStream` and `logs:PutLogEvents` on the log group if you run with the
-`cloudwatch` profile.
-
 ## Quick start
 
 ### Option 1: run the whole platform (recommended)
@@ -204,7 +201,7 @@ support. `.env` is git-ignored.
 | --- | --- | --- |
 | `SPRING_PROFILES_ACTIVE` | `local` | `local` for LocalStack and local OpenSearch, `prod` for real AWS |
 | `SERVER_PORT` | `8080` | HTTP port |
-| `AWS_REGION` | `us-east-1` | Region for S3, SQS and CloudWatch Logs |
+| `AWS_REGION` | `us-east-1` | Region for S3 and SQS |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | none | Use `test` / `test` for LocalStack. In AWS, use an IAM role instead |
 | `AWS_S3_ENABLED` | `true` | `false` stores files on local disk instead of S3 |
 | `AWS_S3_BUCKET` | `documents` | Bucket for uploaded PDFs |
@@ -226,7 +223,6 @@ support. `.env` is git-ignored.
 | `UPLOAD_PRESIGNED_URL_EXPIRATION_MINUTES` | `15` | How long presigned URLs stay valid |
 | `UPLOAD_MAX_FILE_SIZE_BYTES` | `1048576000` (1 GB) | Largest accepted PDF |
 | `STORAGE_LOCAL_DIRECTORY` | `./data/uploads` | Folder used when `AWS_S3_ENABLED=false` |
-| `CLOUDWATCH_LOG_GROUP` / `CLOUDWATCH_LOG_STREAM` | `/document-rag-platform/rag-upload-service` / `local` | Used only with the `cloudwatch` profile |
 | `SECURITY_JWT_ENABLED` | `false` (`true` in `prod`) | Require a token from `rag-auth-service` on every API call. Health and API docs stay open |
 | `SECURITY_JWT_ISSUER_URI` | `http://localhost:8084` | Expected `iss` claim. Must equal `AUTH_ISSUER` on the auth service |
 | `SECURITY_JWT_JWK_SET_URI` | `<issuer>/.well-known/jwks.json` | Where the public keys are, when the issuer address is not reachable from this service (in Docker, `http://auth-service:8080/.well-known/jwks.json`) |
@@ -616,14 +612,9 @@ If the queue URL ends in `.fifo`, the message group id and deduplication id are 
 
 ## Logging
 
-The service uses Spring Boot's default console log format locally. When the `cloudwatch` Spring profile is active,
-the CloudWatch appender sends structured log events that include:
-
-- HTTP method.
-- Request path.
-- Response status.
-- Duration.
-- Correlation ID.
+Logs go to stdout with the correlation id of each request. In AWS the container platform ships
+them to CloudWatch (for example the `awslogs` driver on ECS), so the service needs no log
+permissions of its own.
 
 Send your own correlation ID with:
 
@@ -631,13 +622,8 @@ Send your own correlation ID with:
 X-Correlation-Id: your-request-id
 ```
 
-CloudWatch logging properties are available through:
-
-```properties
-logging.cloudwatch.region
-logging.cloudwatch.log-group
-logging.cloudwatch.log-stream
-```
+Every controller and service call is timed, slow calls are logged as warnings, and upload
+start, complete and multipart complete are written as audit lines with the user and outcome.
 
 ## Troubleshooting
 
@@ -680,8 +666,6 @@ CORS_ALLOWED_ORIGINS=https://your-ui.example.com
 - Give the queue a dead-letter queue. The processing service is the consumer, so its
   visibility timeout should be longer than one document's processing time.
 - The service creates the OpenSearch `files` index on startup if it is missing.
-- For CloudWatch Logs, add the `cloudwatch` profile and allow `logs:CreateLogStream`,
-  `logs:PutLogEvents` and `logs:DescribeLogStreams`.
 - Use private networking and TLS for OpenSearch.
 - **Login:** on by default in `prod`. Set `SECURITY_JWT_ISSUER_URI` (and
   `SECURITY_JWT_JWK_SET_URI` if the issuer address is not reachable from here) to

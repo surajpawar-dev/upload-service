@@ -2,16 +2,19 @@ package com.suraj.rag.upload.client.document;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.suraj.rag.upload.common.constants.ApplicationConstants.ErrorMessage;
 import com.suraj.rag.upload.common.properties.DocumentProcessingProperties;
 import com.suraj.rag.upload.common.properties.S3Properties;
+import com.suraj.rag.upload.exception.EventPublishException;
 import com.suraj.rag.upload.infrastructure.opensearch.document.FileDocument;
+import com.suraj.rag.upload.infrastructure.resilience.ResilienceNames;
+import com.suraj.rag.upload.infrastructure.resilience.ResilientCalls;
 import com.suraj.rag.upload.service.UploadEventPublisher;
-import java.time.Instant;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import java.time.Clock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.retry.annotation.Backoff;
-import org.springframework.retry.annotation.Retryable;
 import org.springframework.stereotype.Component;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.services.sqs.SqsClient;
@@ -28,32 +31,35 @@ public class SqsUploadEventPublisher implements UploadEventPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(SqsUploadEventPublisher.class);
 
+    private static final String FIFO_SUFFIX = ".fifo";
+
     private final SqsClient sqsClient;
     private final ObjectMapper objectMapper;
     private final DocumentProcessingProperties properties;
     private final S3Properties s3Properties;
+    private final ResilientCalls resilientCalls;
+    private final Clock clock;
 
     public SqsUploadEventPublisher(
             SqsClient sqsClient,
             ObjectMapper objectMapper,
             DocumentProcessingProperties properties,
-            S3Properties s3Properties) {
+            S3Properties s3Properties,
+            ResilientCalls resilientCalls,
+            Clock clock) {
         this.sqsClient = sqsClient;
         this.objectMapper = objectMapper;
         this.properties = properties;
         this.s3Properties = s3Properties;
+        this.resilientCalls = resilientCalls;
+        this.clock = clock;
     }
 
     @Override
-    @Retryable(
-            retryFor = SdkException.class,
-            maxAttempts = 3,
-            backoff = @Backoff(delay = 500, multiplier = 2.0))
     public void publishUploadCompleted(FileDocument document) {
         String queueUrl = properties.getQueueUrl();
         if (queueUrl == null || queueUrl.isBlank()) {
-            throw new IllegalStateException(
-                    "app.document-processing.queue-url must be set when the publisher is sqs");
+            throw new IllegalStateException(ErrorMessage.QUEUE_URL_MISSING);
         }
         var event =
                 new DocumentUploadedEvent(
@@ -65,13 +71,19 @@ public class SqsUploadEventPublisher implements UploadEventPublisher {
                         document.getS3Key(),
                         document.getChecksum(),
                         properties.getLanguage(),
-                        Instant.now());
+                        document.getUploadedBy(),
+                        clock.instant());
         var request = SendMessageRequest.builder().queueUrl(queueUrl).messageBody(toJson(event));
-        if (queueUrl.endsWith(".fifo")) {
+        if (queueUrl.endsWith(FIFO_SUFFIX)) {
             request.messageGroupId(document.getFileId())
                     .messageDeduplicationId(document.getFileId());
         }
-        sqsClient.sendMessage(request.build());
+        SendMessageRequest message = request.build();
+        try {
+            resilientCalls.run(ResilienceNames.SQS, () -> sqsClient.sendMessage(message));
+        } catch (SdkException | CallNotPermittedException ex) {
+            throw new EventPublishException(ErrorMessage.EVENT_PUBLISH_FAILED, ex);
+        }
         log.info(
                 "Published document-uploaded event fileId={} s3Key={}",
                 document.getFileId(),
@@ -82,7 +94,7 @@ public class SqsUploadEventPublisher implements UploadEventPublisher {
         try {
             return objectMapper.writeValueAsString(event);
         } catch (JsonProcessingException ex) {
-            throw new IllegalStateException("Unable to serialise document-uploaded event", ex);
+            throw new IllegalStateException(ErrorMessage.EVENT_SERIALIZATION_FAILED, ex);
         }
     }
 }

@@ -1,8 +1,11 @@
 package com.suraj.rag.upload.exception;
 
-public class InvalidUploadRequestException extends RuntimeException {
+import com.suraj.rag.upload.platform.error.ApplicationException;
+
+/** The request does not describe a valid PDF upload. */
+public class InvalidUploadRequestException extends ApplicationException {
 
     public InvalidUploadRequestException(String message) {
-        super(message);
+        super(ErrorCode.INVALID_UPLOAD, message);
     }
 }

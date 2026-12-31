@@ -10,4 +10,5 @@ public record ProcessDocumentRequest(
         String s3Key,
         String checksum,
         String language,
-        String documentId) {}
+        String documentId,
+        String ownerId) {}

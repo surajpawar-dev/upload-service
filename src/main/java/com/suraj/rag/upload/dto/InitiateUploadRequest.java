@@ -28,9 +28,11 @@ public class InitiateUploadRequest {
     @NotNull @Positive private Long size;
 
     @Schema(
-            description = "Application user id or principal that owns the upload",
+            description =
+                    "Owner of the upload. Ignored when the caller is signed in, because the"
+                            + " token's user owns it. Required when sign-in is turned off.",
             example = "user-123")
-    @NotBlank private String uploadedBy;
+    private String uploadedBy;
 
     @Schema(description = "Client-generated key used to safely retry initiate requests")
     @NotBlank private String idempotencyKey;

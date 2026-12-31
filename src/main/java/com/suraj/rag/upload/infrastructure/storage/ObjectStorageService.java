@@ -6,9 +6,12 @@ import java.time.Instant;
 import java.util.List;
 import org.springframework.web.multipart.MultipartFile;
 
+/** Where uploaded files are kept: S3 in every real environment, a local folder for development. */
 public interface ObjectStorageService {
 
-    String buildObjectKey(String fileId, String fileName);
+    default String buildObjectKey(String fileId, String fileName) {
+        return ObjectKeys.of(fileId, fileName);
+    }
 
     URL presignPutObject(String objectKey, String contentType);
 

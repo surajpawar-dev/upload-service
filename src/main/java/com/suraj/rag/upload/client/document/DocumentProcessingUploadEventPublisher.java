@@ -1,17 +1,20 @@
 package com.suraj.rag.upload.client.document;
 
+import com.suraj.rag.upload.common.constants.ApplicationConstants.ErrorMessage;
 import com.suraj.rag.upload.common.properties.DocumentProcessingProperties;
 import com.suraj.rag.upload.common.properties.S3Properties;
+import com.suraj.rag.upload.exception.EventPublishException;
 import com.suraj.rag.upload.infrastructure.opensearch.document.FileDocument;
+import com.suraj.rag.upload.infrastructure.resilience.ResilienceNames;
+import com.suraj.rag.upload.infrastructure.resilience.ResilientCalls;
 import com.suraj.rag.upload.infrastructure.security.ServiceTokenProvider;
 import com.suraj.rag.upload.service.UploadEventPublisher;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.http.HttpHeaders;
-import org.springframework.retry.annotation.Backoff;
-import org.springframework.retry.annotation.Retryable;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
@@ -24,7 +27,11 @@ public class DocumentProcessingUploadEventPublisher implements UploadEventPublis
     private static final Logger log =
             LoggerFactory.getLogger(DocumentProcessingUploadEventPublisher.class);
 
+    private static final String PROCESS_DOCUMENT = "/documents/process";
+    private static final String BEARER_PREFIX = "Bearer ";
+
     private final RestTemplate restTemplate;
+    private final ResilientCalls resilientCalls;
     private final DocumentProcessingProperties properties;
     private final S3Properties s3Properties;
 
@@ -32,7 +39,9 @@ public class DocumentProcessingUploadEventPublisher implements UploadEventPublis
             RestTemplateBuilder builder,
             DocumentProcessingProperties properties,
             S3Properties s3Properties,
-            ServiceTokenProvider serviceTokenProvider) {
+            ServiceTokenProvider serviceTokenProvider,
+            ResilientCalls resilientCalls) {
+        this.resilientCalls = resilientCalls;
         this.restTemplate =
                 builder.rootUri(properties.getBaseUrl())
                         .additionalInterceptors(
@@ -45,7 +54,7 @@ public class DocumentProcessingUploadEventPublisher implements UploadEventPublis
                                                                     .set(
                                                                             HttpHeaders
                                                                                     .AUTHORIZATION,
-                                                                            "Bearer " + token));
+                                                                            BEARER_PREFIX + token));
                                     return execution.execute(request, body);
                                 })
                         .build();
@@ -54,10 +63,6 @@ public class DocumentProcessingUploadEventPublisher implements UploadEventPublis
     }
 
     @Override
-    @Retryable(
-            retryFor = RestClientException.class,
-            maxAttempts = 3,
-            backoff = @Backoff(delay = 1000, multiplier = 2.0))
     public void publishUploadCompleted(FileDocument document) {
         ProcessDocumentRequest request =
                 new ProcessDocumentRequest(
@@ -66,8 +71,15 @@ public class DocumentProcessingUploadEventPublisher implements UploadEventPublis
                         document.getS3Key(),
                         document.getChecksum(),
                         properties.getLanguage(),
-                        document.getFileId());
-        restTemplate.postForObject("/documents/process", request, Object.class);
+                        document.getFileId(),
+                        document.getUploadedBy());
+        try {
+            resilientCalls.run(
+                    ResilienceNames.PROCESSING_API,
+                    () -> restTemplate.postForObject(PROCESS_DOCUMENT, request, Object.class));
+        } catch (RestClientException | CallNotPermittedException ex) {
+            throw new EventPublishException(ErrorMessage.EVENT_PUBLISH_FAILED, ex);
+        }
         log.info(
                 "Submitted uploaded PDF to rag-document-processing-service fileId={} s3Key={}",
                 document.getFileId(),

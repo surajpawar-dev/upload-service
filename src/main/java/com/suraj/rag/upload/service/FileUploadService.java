@@ -11,16 +11,22 @@ import com.suraj.rag.upload.exception.UploadStateException;
 import com.suraj.rag.upload.infrastructure.opensearch.document.FileDocument;
 import com.suraj.rag.upload.infrastructure.opensearch.service.repo.FileMetadataRepository;
 import com.suraj.rag.upload.infrastructure.storage.ObjectStorageService;
+import com.suraj.rag.upload.platform.aop.Audited;
+import com.suraj.rag.upload.security.CurrentUser;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.IntStream;
 import org.slf4j.Logger;
@@ -32,34 +38,47 @@ import org.springframework.web.multipart.MultipartFile;
 public class FileUploadService {
 
     private static final Logger log = LoggerFactory.getLogger(FileUploadService.class);
+    private static final int READ_BUFFER_BYTES = 8192;
+    private static final String AUDIT_INITIATE = "upload.initiate";
+    private static final String AUDIT_BACKEND_UPLOAD = "upload.backend";
+    private static final String AUDIT_COMPLETE = "upload.complete";
+    private static final String AUDIT_COMPLETE_MULTIPART = "upload.complete-multipart";
 
     private final UploadStrategyEngine strategyEngine;
     private final ObjectStorageService objectStorageService;
     private final FileMetadataRepository fileMetadataRepository;
     private final UploadEventPublisher uploadEventPublisher;
     private final UploadProperties uploadProperties;
+    private final CurrentUser currentUser;
+    private final Clock clock;
 
     public FileUploadService(
             UploadStrategyEngine strategyEngine,
             ObjectStorageService objectStorageService,
             FileMetadataRepository fileMetadataRepository,
             UploadEventPublisher uploadEventPublisher,
-            UploadProperties uploadProperties) {
+            UploadProperties uploadProperties,
+            CurrentUser currentUser,
+            Clock clock) {
         this.strategyEngine = strategyEngine;
         this.objectStorageService = objectStorageService;
         this.fileMetadataRepository = fileMetadataRepository;
         this.uploadEventPublisher = uploadEventPublisher;
         this.uploadProperties = uploadProperties;
+        this.currentUser = currentUser;
+        this.clock = clock;
     }
 
+    @Audited(action = AUDIT_INITIATE)
     public InitiateUploadResponse initiateUpload(InitiateUploadRequest request) {
         validateInitiateRequest(request);
+        String owner = resolveOwner(request);
         FileDocument existingDocument =
                 fileMetadataRepository
                         .findByIdempotencyKey(request.getIdempotencyKey())
                         .orElse(null);
         if (existingDocument != null) {
-            if (!matchesExistingUpload(request, existingDocument)) {
+            if (!matchesExistingUpload(request, owner, existingDocument)) {
                 throw new UploadStateException(
                         ApplicationConstants.ErrorMessage.IDEMPOTENCY_KEY_CONFLICT);
             }
@@ -73,7 +92,7 @@ public class FileUploadService {
         String fileId = UUID.randomUUID().toString();
         UploadStrategy strategy = strategyEngine.determine(request.getSize());
         String s3Key = objectStorageService.buildObjectKey(fileId, request.getFileName());
-        Instant now = Instant.now();
+        Instant now = clock.instant();
 
         FileDocument document = new FileDocument();
         document.setFileId(fileId);
@@ -84,7 +103,7 @@ public class FileUploadService {
         document.setChecksum(request.getChecksum());
         document.setContentType(request.getContentType());
         document.setSize(request.getSize());
-        document.setUploadedBy(request.getUploadedBy());
+        document.setUploadedBy(owner);
         document.setIdempotencyKey(request.getIdempotencyKey());
         document.setStatus(UploadStatus.PENDING);
         document.setStrategy(strategy);
@@ -103,6 +122,7 @@ public class FileUploadService {
         return response;
     }
 
+    @Audited(action = AUDIT_BACKEND_UPLOAD)
     public FileMetadataResponse uploadThroughBackend(String fileId, MultipartFile file) {
         FileDocument document = findDocument(fileId);
         if (document.getStatus() == UploadStatus.UPLOADED) {
@@ -112,11 +132,11 @@ public class FileUploadService {
             throw new UploadStateException(
                     ApplicationConstants.ErrorMessage.BACKEND_UPLOAD_NOT_ALLOWED);
         }
-        validateBackendFile(document, file);
+        validateBackendFile(file);
         document.setChecksum(sha256(file));
 
         document.setStatus(UploadStatus.UPLOADING);
-        document.setUpdatedAt(Instant.now());
+        document.setUpdatedAt(clock.instant());
         fileMetadataRepository.save(document);
 
         log.info("Backend upload started fileId={} size={}", fileId, file.getSize());
@@ -130,6 +150,7 @@ public class FileUploadService {
         }
     }
 
+    @Audited(action = AUDIT_COMPLETE)
     public FileMetadataResponse completeUpload(String fileId) {
         FileDocument document = findDocument(fileId);
         if (document.getStatus() == UploadStatus.UPLOADED) {
@@ -148,6 +169,7 @@ public class FileUploadService {
         return markUploaded(document);
     }
 
+    @Audited(action = AUDIT_COMPLETE_MULTIPART)
     public FileMetadataResponse completeMultipartUpload(
             String fileId, CompleteMultipartUploadRequest request) {
         FileDocument document = findDocument(fileId);
@@ -160,8 +182,12 @@ public class FileUploadService {
         }
 
         try {
-            objectStorageService.completeMultipartUpload(
-                    document.getS3Key(), document.getUploadId(), request.getParts());
+            // A retry after a failed hand-off finds the object already assembled; S3 would reject
+            // a second complete for the same upload id.
+            if (!objectStorageService.objectExists(document.getS3Key())) {
+                objectStorageService.completeMultipartUpload(
+                        document.getS3Key(), document.getUploadId(), request.getParts());
+            }
             verifyObjectExists(document);
             validateChecksumPresent(document);
             log.info(
@@ -238,19 +264,36 @@ public class FileUploadService {
                 .strategy(document.getStrategy());
     }
 
+    /**
+     * Finds a file the caller may see. Someone else's file is reported as not found, so ids cannot
+     * be probed.
+     */
     private FileDocument findDocument(String fileId) {
+        Optional<String> caller = currentUser.id();
         return fileMetadataRepository
                 .findById(fileId)
+                .filter(document -> caller.map(document.getUploadedBy()::equals).orElse(true))
                 .orElseThrow(
                         () ->
                                 new ResourceNotFoundException(
                                         ApplicationConstants.ErrorMessage.FILE_NOT_FOUND));
     }
 
+    /** The signed-in person owns the upload; without sign-in the request names the owner. */
+    private String resolveOwner(InitiateUploadRequest request) {
+        return currentUser
+                .id()
+                .or(() -> Optional.ofNullable(request.getUploadedBy()).filter(id -> !id.isBlank()))
+                .orElseThrow(
+                        () ->
+                                new InvalidUploadRequestException(
+                                        ApplicationConstants.ErrorMessage.UPLOADED_BY_REQUIRED));
+    }
+
     private void verifyObjectExists(FileDocument document) {
         if (!objectStorageService.objectExists(document.getS3Key())) {
             document.setStatus(UploadStatus.FAILED);
-            document.setUpdatedAt(Instant.now());
+            document.setUpdatedAt(clock.instant());
             fileMetadataRepository.save(document);
             throw new ResourceNotFoundException(
                     ApplicationConstants.ErrorMessage.S3_OBJECT_NOT_FOUND);
@@ -271,7 +314,7 @@ public class FileUploadService {
         }
     }
 
-    private void validateBackendFile(FileDocument document, MultipartFile file) {
+    private void validateBackendFile(MultipartFile file) {
         String contentType = file.getContentType();
         if (contentType == null
                 || !ApplicationConstants.Upload.PDF_CONTENT_TYPE.equalsIgnoreCase(contentType)
@@ -291,7 +334,8 @@ public class FileUploadService {
     }
 
     private boolean hasPdfHeader(MultipartFile file) {
-        byte[] expectedHeader = "%PDF-".getBytes(StandardCharsets.US_ASCII);
+        byte[] expectedHeader =
+                ApplicationConstants.Upload.PDF_MAGIC_HEADER.getBytes(StandardCharsets.US_ASCII);
         byte[] actualHeader = new byte[expectedHeader.length];
         try (InputStream inputStream = file.getInputStream()) {
             int bytesRead = inputStream.read(actualHeader);
@@ -303,14 +347,15 @@ public class FileUploadService {
         }
     }
 
-    private boolean matchesExistingUpload(InitiateUploadRequest request, FileDocument document) {
+    private boolean matchesExistingUpload(
+            InitiateUploadRequest request, String owner, FileDocument document) {
         return document.getBookId().equals(request.getBookId())
                 && document.getTitle().equals(request.getTitle())
                 && document.getFileName().equals(request.getFileName())
                 && document.getContentType().equals(request.getContentType())
                 && document.getSize().equals(request.getSize())
-                && document.getUploadedBy().equals(request.getUploadedBy())
-                && java.util.Objects.equals(document.getChecksum(), request.getChecksum());
+                && document.getUploadedBy().equals(owner)
+                && Objects.equals(document.getChecksum(), request.getChecksum());
     }
 
     private FileMetadataResponse markUploaded(FileDocument document) {
@@ -319,7 +364,7 @@ public class FileUploadService {
         // duplicate hand-offs for the same file id.
         uploadEventPublisher.publishUploadCompleted(document);
         document.setStatus(UploadStatus.UPLOADED);
-        document.setUpdatedAt(Instant.now());
+        document.setUpdatedAt(clock.instant());
         fileMetadataRepository.save(document);
         log.info("Upload completed fileId={}", document.getFileId());
         return toResponse(document);
@@ -327,7 +372,7 @@ public class FileUploadService {
 
     private void markFailed(FileDocument document) {
         document.setStatus(UploadStatus.FAILED);
-        document.setUpdatedAt(Instant.now());
+        document.setUpdatedAt(clock.instant());
         fileMetadataRepository.save(document);
         log.warn("Upload failed fileId={}", document.getFileId());
     }
@@ -335,29 +380,27 @@ public class FileUploadService {
     private void validateChecksumPresent(FileDocument document) {
         if (document.getChecksum() == null || document.getChecksum().isBlank()) {
             throw new InvalidUploadRequestException(
-                    "checksum is required before submitting document for processing");
+                    ApplicationConstants.ErrorMessage.CHECKSUM_REQUIRED);
         }
     }
 
     private String sha256(MultipartFile file) {
         try (InputStream inputStream = file.getInputStream()) {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] buffer = new byte[8192];
+            MessageDigest digest =
+                    MessageDigest.getInstance(ApplicationConstants.Upload.CHECKSUM_ALGORITHM);
+            byte[] buffer = new byte[READ_BUFFER_BYTES];
             int read;
             while ((read = inputStream.read(buffer)) != -1) {
                 digest.update(buffer, 0, read);
             }
             byte[] hash = digest.digest();
-            StringBuilder value = new StringBuilder(hash.length * 2);
-            for (byte b : hash) {
-                value.append(String.format("%02x", b));
-            }
-            return value.toString();
+            return HexFormat.of().formatHex(hash);
         } catch (IOException ex) {
             throw new InvalidUploadRequestException(
                     ApplicationConstants.ErrorMessage.BACKEND_FILE_METADATA_MISMATCH);
         } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("SHA-256 is not available", ex);
+            throw new IllegalStateException(
+                    ApplicationConstants.Upload.CHECKSUM_ALGORITHM + " is not available", ex);
         }
     }
 
