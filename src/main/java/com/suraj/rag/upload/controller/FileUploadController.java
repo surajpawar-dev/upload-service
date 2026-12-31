@@ -5,7 +5,9 @@ import com.suraj.rag.upload.dto.CompleteMultipartUploadRequest;
 import com.suraj.rag.upload.dto.FileMetadataResponse;
 import com.suraj.rag.upload.dto.InitiateUploadRequest;
 import com.suraj.rag.upload.dto.InitiateUploadResponse;
+import com.suraj.rag.upload.dto.UploadUsageResponse;
 import com.suraj.rag.upload.service.FileUploadService;
+import com.suraj.rag.upload.service.usage.UsageLimitService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -25,6 +27,7 @@ import org.springframework.web.multipart.MultipartFile;
 public class FileUploadController {
 
     private final FileUploadService fileUploadService;
+    private final UsageLimitService usageLimitService;
 
     @PostMapping(Routes.INITIATE)
     @ResponseStatus(HttpStatus.CREATED)
@@ -62,6 +65,12 @@ public class FileUploadController {
             @PathVariable String fileId,
             @Valid @RequestBody CompleteMultipartUploadRequest request) {
         return fileUploadService.completeMultipartUpload(fileId, request);
+    }
+
+    @GetMapping(Routes.USAGE)
+    @Operation(summary = "How much the caller has uploaded today and the storage they use")
+    public UploadUsageResponse usage() {
+        return usageLimitService.usage();
     }
 
     @GetMapping(Routes.FILE)

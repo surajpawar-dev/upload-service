@@ -38,6 +38,7 @@ public final class ApplicationConstants {
         public static final String UPLOADS = "/api/uploads";
         public static final String INITIATE = "/initiate";
         public static final String FILE = "/{fileId}";
+        public static final String USAGE = "/usage";
         public static final String CONTENT = "/{fileId}/content";
         public static final String COMPLETE = "/{fileId}/complete";
         public static final String COMPLETE_MULTIPART = "/{fileId}/multipart/complete";

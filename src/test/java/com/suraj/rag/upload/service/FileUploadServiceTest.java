@@ -8,6 +8,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.suraj.rag.upload.common.enums.UploadStatus;
@@ -18,15 +19,19 @@ import com.suraj.rag.upload.dto.CompletedPartRequest;
 import com.suraj.rag.upload.dto.FileMetadataResponse;
 import com.suraj.rag.upload.dto.InitiateUploadRequest;
 import com.suraj.rag.upload.dto.InitiateUploadResponse;
+import com.suraj.rag.upload.exception.ErrorCode;
 import com.suraj.rag.upload.exception.EventPublishException;
 import com.suraj.rag.upload.exception.InvalidUploadRequestException;
 import com.suraj.rag.upload.exception.ResourceNotFoundException;
 import com.suraj.rag.upload.exception.StorageException;
 import com.suraj.rag.upload.exception.UploadStateException;
+import com.suraj.rag.upload.exception.UsageLimitException;
 import com.suraj.rag.upload.infrastructure.opensearch.document.FileDocument;
 import com.suraj.rag.upload.infrastructure.opensearch.service.repo.InMemoryFileMetadataRepository;
 import com.suraj.rag.upload.infrastructure.storage.ObjectStorageService;
 import com.suraj.rag.upload.security.CurrentUser;
+import com.suraj.rag.upload.service.usage.UploadCaller;
+import com.suraj.rag.upload.service.usage.UsageLimitService;
 import java.io.IOException;
 import java.net.MalformedURLException;
 import java.net.URI;
@@ -57,6 +62,7 @@ class FileUploadServiceTest {
     private final ObjectStorageService storage = mock(ObjectStorageService.class);
     private final UploadEventPublisher publisher = mock(UploadEventPublisher.class);
     private final CurrentUser currentUser = mock(CurrentUser.class);
+    private final UsageLimitService usageLimits = mock(UsageLimitService.class);
     private InMemoryFileMetadataRepository repository;
     private FileUploadService service;
 
@@ -75,7 +81,7 @@ class FileUploadServiceTest {
                         repository,
                         publisher,
                         properties,
-                        currentUser,
+                        new UploadCaller(currentUser, usageLimits),
                         Clock.fixed(NOW, ZoneOffset.UTC));
         when(currentUser.id()).thenReturn(Optional.empty());
         when(storage.buildObjectKey(any(), any()))
@@ -157,6 +163,19 @@ class FileUploadServiceTest {
 
         assertThat(repository.findById(response.getFileId()).orElseThrow().getUploadedBy())
                 .isEqualTo("token-user");
+    }
+
+    @Test
+    void anUploadPastALimitIsRefusedBeforeAnythingIsSaved() {
+        when(currentUser.id()).thenReturn(Optional.of("busy-user"));
+        doThrow(new UsageLimitException(ErrorCode.UPLOAD_LIMIT_REACHED, "used all uploads"))
+                .when(usageLimits)
+                .checkCanUpload("busy-user", SMALL);
+
+        assertThatThrownBy(() -> service.initiateUpload(request(SMALL, "key-limit")))
+                .isInstanceOf(UsageLimitException.class);
+        assertThat(repository.findByIdempotencyKey("key-limit")).isEmpty();
+        verifyNoInteractions(storage);
     }
 
     @Test

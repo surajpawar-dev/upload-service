@@ -72,7 +72,8 @@ public class DocumentProcessingUploadEventPublisher implements UploadEventPublis
                         document.getChecksum(),
                         properties.getLanguage(),
                         document.getFileId(),
-                        document.getUploadedBy());
+                        document.getUploadedBy(),
+                        document.getSize());
         try {
             resilientCalls.run(
                     ResilienceNames.PROCESSING_API,

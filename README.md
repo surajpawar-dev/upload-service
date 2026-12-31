@@ -235,6 +235,9 @@ support. `.env` is git-ignored.
 | `UPLOAD_MULTIPART_PART_SIZE_BYTES` | `10485760` (10 MB) | Multipart part size |
 | `UPLOAD_PRESIGNED_URL_EXPIRATION_MINUTES` | `15` | How long presigned URLs stay valid |
 | `UPLOAD_MAX_FILE_SIZE_BYTES` | `1048576000` (1 GB) | Largest accepted file |
+| `UPLOAD_DAILY_LIMIT` | `100` | Uploads one signed-in person may start each day; `0` turns the limit off. Admins and services have none |
+| `STORAGE_LIMIT_BYTES` | `1073741824` (1 GB) | Total size of the documents one person may keep; `0` turns the limit off |
+| `USAGE_TIME_ZONE` | `UTC` | Where the day starts and ends for the daily limit |
 | `STORAGE_LOCAL_DIRECTORY` | `./data/uploads` | Folder used when `AWS_S3_ENABLED=false` |
 | `SECURITY_JWT_ENABLED` | `false` (`true` in dev, sit, uat and prod) | Require a token from `rag-auth-service` on every API call. Health and API docs stay open |
 | `SECURITY_JWT_ISSUER_URI` | `http://localhost:8084` | Expected `iss` claim. Must equal `AUTH_ISSUER` on the auth service |
@@ -337,6 +340,7 @@ Base path:
 | `POST` | `/api/uploads/{fileId}/complete` | Complete a direct S3 upload after the browser uploads to S3. |
 | `POST` | `/api/uploads/{fileId}/multipart/complete` | Complete a multipart S3 upload. |
 | `GET` | `/api/uploads/{fileId}` | Fetch upload metadata. |
+| `GET` | `/api/uploads/usage` | Uploads started today and storage used, against the caller's limits. |
 
 There are no download, text extraction, embedding, vector, or chat endpoints in this service.
 
@@ -576,15 +580,17 @@ Response:
 
 ## Error Response Format
 
-Errors use a standard response body:
+Errors are RFC 7807 problems (`application/problem+json`) with a stable `code`:
 
 ```json
 {
-  "timestamp": "2026-07-15T12:00:00Z",
-  "status": 400,
-  "error": "Bad Request",
-  "message": "Only PDF uploads are supported",
-  "path": "/api/uploads/initiate"
+  "type": "urn:rag:problem:upload-limit-reached",
+  "title": "Daily upload limit reached",
+  "status": 429,
+  "detail": "You have used all 100 uploads for today. You can upload again after midnight (UTC).",
+  "instance": "/api/uploads/initiate",
+  "code": "UPLOAD_LIMIT_REACHED",
+  "correlationId": "4f1c…"
 }
 ```
 
@@ -595,7 +601,30 @@ Common status codes:
 | `400` | Validation failed or invalid upload request. |
 | `404` | Metadata or S3 object was not found. |
 | `409` | Upload state conflict, wrong upload strategy, or idempotency key conflict. |
+| `429` | `UPLOAD_LIMIT_REACHED` or `STORAGE_LIMIT_REACHED`: the person reached a usage limit. `detail` says what to do. |
 | `500` | Unexpected server error. |
+
+## Usage limits
+
+When login is on, each person may start `UPLOAD_DAILY_LIMIT` uploads a day and keep
+`STORAGE_LIMIT_BYTES` of documents. `/api/uploads/initiate` checks both before anything is saved.
+The day's count comes from this service's own records. Storage comes from the processing
+service's `GET /documents/usage`, asked with the person's own token, because it knows when a
+document is deleted. If the processing service can't be reached, only the daily count is checked.
+
+`GET /api/uploads/usage`:
+
+```json
+{
+  "uploadsToday": 3,
+  "uploadLimit": 100,
+  "storageBytes": 52428800,
+  "storageLimitBytes": 1073741824,
+  "resetsAt": "2027-01-01T00:00:00Z"
+}
+```
+
+A limit of `0` means the caller has none. Admins and services have no limits.
 
 ## Idempotency Behavior
 

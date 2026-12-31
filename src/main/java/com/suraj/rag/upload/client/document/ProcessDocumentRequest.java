@@ -11,4 +11,5 @@ public record ProcessDocumentRequest(
         String checksum,
         String language,
         String documentId,
-        String ownerId) {}
+        String ownerId,
+        Long sizeBytes) {}

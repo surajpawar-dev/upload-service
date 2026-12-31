@@ -13,7 +13,7 @@ import com.suraj.rag.upload.infrastructure.opensearch.document.FileDocument;
 import com.suraj.rag.upload.infrastructure.opensearch.service.repo.FileMetadataRepository;
 import com.suraj.rag.upload.infrastructure.storage.ObjectStorageService;
 import com.suraj.rag.upload.platform.aop.Audited;
-import com.suraj.rag.upload.security.CurrentUser;
+import com.suraj.rag.upload.service.usage.UploadCaller;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
@@ -47,7 +47,7 @@ public class FileUploadService {
     private final FileMetadataRepository fileMetadataRepository;
     private final UploadEventPublisher uploadEventPublisher;
     private final UploadProperties uploadProperties;
-    private final CurrentUser currentUser;
+    private final UploadCaller caller;
     private final Clock clock;
 
     public FileUploadService(
@@ -56,14 +56,14 @@ public class FileUploadService {
             FileMetadataRepository fileMetadataRepository,
             UploadEventPublisher uploadEventPublisher,
             UploadProperties uploadProperties,
-            CurrentUser currentUser,
+            UploadCaller caller,
             Clock clock) {
         this.strategyEngine = strategyEngine;
         this.objectStorageService = objectStorageService;
         this.fileMetadataRepository = fileMetadataRepository;
         this.uploadEventPublisher = uploadEventPublisher;
         this.uploadProperties = uploadProperties;
-        this.currentUser = currentUser;
+        this.caller = caller;
         this.clock = clock;
     }
 
@@ -87,6 +87,7 @@ public class FileUploadService {
             return buildInitiateResponse(existingDocument, existingDocument.getStrategy());
         }
 
+        caller.checkCanUpload(owner, request.getSize());
         String fileId = UUID.randomUUID().toString();
         UploadStrategy strategy = strategyEngine.determine(request.getSize());
         String s3Key = objectStorageService.buildObjectKey(fileId, request.getFileName());
@@ -267,10 +268,10 @@ public class FileUploadService {
      * be probed.
      */
     private FileDocument findDocument(String fileId) {
-        Optional<String> caller = currentUser.id();
+        Optional<String> callerId = caller.id();
         return fileMetadataRepository
                 .findById(fileId)
-                .filter(document -> caller.map(document.getUploadedBy()::equals).orElse(true))
+                .filter(document -> callerId.map(document.getUploadedBy()::equals).orElse(true))
                 .orElseThrow(
                         () ->
                                 new ResourceNotFoundException(
@@ -279,8 +280,7 @@ public class FileUploadService {
 
     /** The signed-in person owns the upload; without sign-in the request names the owner. */
     private String resolveOwner(InitiateUploadRequest request) {
-        return currentUser
-                .id()
+        return caller.id()
                 .or(() -> Optional.ofNullable(request.getUploadedBy()).filter(id -> !id.isBlank()))
                 .orElseThrow(
                         () ->

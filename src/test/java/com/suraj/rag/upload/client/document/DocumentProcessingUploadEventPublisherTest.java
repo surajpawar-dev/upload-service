@@ -57,6 +57,7 @@ class DocumentProcessingUploadEventPublisherTest {
                 .andExpect(header("Authorization", "Bearer service-token"))
                 .andExpect(jsonPath("$.documentId").value("file-1"))
                 .andExpect(jsonPath("$.ownerId").value("user-1"))
+                .andExpect(jsonPath("$.sizeBytes").value(10))
                 .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
 
         publisher.publishUploadCompleted(SqsUploadEventPublisherTest.document());

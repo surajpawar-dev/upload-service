@@ -11,7 +11,9 @@ public enum ErrorCode implements ApiErrorCode {
     STORAGE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "File storage is unavailable"),
     METADATA_STORE_UNAVAILABLE(
             HttpStatus.SERVICE_UNAVAILABLE, "File metadata store is unavailable"),
-    EVENT_PUBLISH_FAILED(HttpStatus.SERVICE_UNAVAILABLE, "File could not be sent for processing");
+    EVENT_PUBLISH_FAILED(HttpStatus.SERVICE_UNAVAILABLE, "File could not be sent for processing"),
+    UPLOAD_LIMIT_REACHED(HttpStatus.TOO_MANY_REQUESTS, "Daily upload limit reached"),
+    STORAGE_LIMIT_REACHED(HttpStatus.TOO_MANY_REQUESTS, "Storage limit reached");
 
     private final HttpStatus status;
     private final String title;

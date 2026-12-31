@@ -1,6 +1,7 @@
 package com.suraj.rag.upload.infrastructure.opensearch.service.repo;
 
 import com.suraj.rag.upload.infrastructure.opensearch.document.FileDocument;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -23,6 +24,14 @@ public class InMemoryFileMetadataRepository implements FileMetadataRepository {
     public Optional<FileDocument> findByIdempotencyKey(String idempotencyKey) {
         return Optional.ofNullable(fileIdsByIdempotencyKey.get(idempotencyKey))
                 .flatMap(this::findById);
+    }
+
+    @Override
+    public long countByUploadedByAndCreatedAtGreaterThanEqual(String uploadedBy, Instant since) {
+        return documentsById.values().stream()
+                .filter(document -> uploadedBy.equals(document.getUploadedBy()))
+                .filter(document -> !document.getCreatedAt().isBefore(since))
+                .count();
     }
 
     @Override

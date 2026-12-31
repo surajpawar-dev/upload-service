@@ -16,12 +16,17 @@ import com.suraj.rag.upload.common.properties.JwtSecurityProperties;
 import com.suraj.rag.upload.config.SecurityConfig;
 import com.suraj.rag.upload.dto.FileMetadataResponse;
 import com.suraj.rag.upload.dto.InitiateUploadResponse;
+import com.suraj.rag.upload.dto.UploadUsageResponse;
+import com.suraj.rag.upload.exception.ErrorCode;
 import com.suraj.rag.upload.exception.EventPublishException;
 import com.suraj.rag.upload.exception.ResourceNotFoundException;
 import com.suraj.rag.upload.exception.UploadStateException;
+import com.suraj.rag.upload.exception.UsageLimitException;
 import com.suraj.rag.upload.platform.config.PlatformWebConfig;
 import com.suraj.rag.upload.platform.security.ProblemSecurityHandlers;
 import com.suraj.rag.upload.service.FileUploadService;
+import com.suraj.rag.upload.service.usage.UsageLimitService;
+import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -46,6 +51,7 @@ class FileUploadControllerTest {
     @Autowired private MockMvc mvc;
 
     @MockitoBean private FileUploadService service;
+    @MockitoBean private UsageLimitService usageLimits;
 
     @Test
     void startingAnUploadReturns201() throws Exception {
@@ -125,6 +131,40 @@ class FileUploadControllerTest {
                                 .content("{\"parts\":[{\"partNumber\":1,\"eTag\":\"e\"}]}"))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.code").value("EVENT_PUBLISH_FAILED"));
+    }
+
+    @Test
+    void anUploadPastTheDailyLimitIs429WithAClearMessage() throws Exception {
+        when(service.initiateUpload(any()))
+                .thenThrow(
+                        new UsageLimitException(
+                                ErrorCode.UPLOAD_LIMIT_REACHED, "You have used all 100 uploads"));
+
+        mvc.perform(
+                        post("/api/uploads/initiate")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(START))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code").value("UPLOAD_LIMIT_REACHED"))
+                .andExpect(jsonPath("$.detail").value("You have used all 100 uploads"));
+    }
+
+    @Test
+    void usageShowsTodaysUploadsAndStorage() throws Exception {
+        when(usageLimits.usage())
+                .thenReturn(
+                        new UploadUsageResponse(
+                                3,
+                                100,
+                                2048,
+                                1_073_741_824,
+                                Instant.parse("2027-01-01T00:00:00Z")));
+
+        mvc.perform(get("/api/uploads/usage"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.uploadsToday").value(3))
+                .andExpect(jsonPath("$.uploadLimit").value(100))
+                .andExpect(jsonPath("$.storageBytes").value(2048));
     }
 
     private static FileMetadataResponse uploaded() {
