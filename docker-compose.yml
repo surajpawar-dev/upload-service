@@ -1,0 +1,88 @@
+# Runs rag-upload-service on its own, with only the infrastructure it needs.
+#
+#   docker compose up -d                  LocalStack (S3 + SQS) and OpenSearch, for running the
+#                                         service from your IDE or ./mvnw with the local profile
+#   docker compose --profile app up -d    the same, plus the service itself in a container
+#
+# Uploads end with a message on the document-uploaded queue. Nothing consumes it here; see
+# README.md for how to read it. Stop the parent platform first: both use the same host ports.
+name: rag-upload-service
+
+# Spring Boot readiness probe without needing curl in the image.
+x-spring-healthcheck: &spring-healthcheck
+  test:
+    - CMD-SHELL
+    - >-
+      bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 &&
+      printf "GET /actuator/health/readiness HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 &&
+      grep -q "\"status\":\"UP\"" <&3'
+  interval: 10s
+  timeout: 5s
+  retries: 30
+  start_period: 30s
+
+services:
+  localstack:
+    image: localstack/localstack:3
+    environment:
+      SERVICES: s3,sqs
+      AWS_DEFAULT_REGION: us-east-1
+      DEBUG: "0"
+    ports:
+      - "4566:4566"
+    volumes:
+      # Creates the documents bucket and the SQS queues with their dead-letter queues.
+      - "./localstack/init/ready.d:/etc/localstack/init/ready.d"
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal sqs get-queue-url --queue-name embedding-created >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  opensearch:
+    image: opensearchproject/opensearch:2
+    environment:
+      discovery.type: single-node
+      plugins.security.disabled: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms1g -Xmx1g"
+    ports:
+      - "9200:9200"
+    volumes:
+      - "opensearch-data:/usr/share/opensearch/data"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 30
+
+  rag-upload-service:
+    profiles: ["app"]
+    build: .
+    depends_on:
+      localstack:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SERVER_PORT: 8080
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_REGION: us-east-1
+      AWS_S3_BUCKET: documents
+      AWS_S3_ENDPOINT: http://localstack:4566
+      # Presigned URLs are opened by the browser, which reaches LocalStack on localhost.
+      AWS_S3_PUBLIC_ENDPOINT: http://localhost:4566
+      AWS_S3_PATH_STYLE_ACCESS_ENABLED: "true"
+      AWS_SQS_ENDPOINT: http://localstack:4566
+      DOCUMENT_PROCESSING_PUBLISHER: sqs
+      DOCUMENT_UPLOADED_QUEUE_URL: http://localstack:4566/000000000000/document-uploaded
+      OPENSEARCH_URIS: http://opensearch:9200
+      CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:5173
+    ports:
+      - "8080:8080"
+    healthcheck: *spring-healthcheck
+
+volumes:
+  opensearch-data:

@@ -26,36 +26,35 @@ Build the image:
 docker build -t rag-upload-service:latest .
 ```
 
-Run locally without AWS/OpenSearch:
+Run on its own, without AWS or OpenSearch (metadata in memory, files on local disk, upload event
+only logged, backend uploads up to 10 MB only):
 
 ```powershell
-docker run --rm -p 8080:8080 --name rag-upload-service rag-upload-service:latest
+docker run --rm -p 8080:8080 `
+  -e AWS_S3_ENABLED=false `
+  -e OPENSEARCH_ENABLED=false `
+  -e DOCUMENT_PROCESSING_PUBLISHER=logging `
+  --name rag-upload-service rag-upload-service:latest
 ```
 
-Allow a different frontend origin:
+Allow a different frontend origin with `-e CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173`.
 
-```powershell
-docker run --rm -p 8080:8080 -e CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173 rag-upload-service:latest
-```
+In this mode uploaded files go to `/app/data/uploads` inside the container. Add
+`-v rag-upload-service-data:/app/data/uploads` to keep them after the container is removed.
 
-This local mode stores metadata in memory and uploaded files under `/app/data/uploads` inside the container. Use a volume if you want uploaded files to survive container removal:
-
-```powershell
-docker run --rm -p 8080:8080 -v rag-upload-service-data:/app/data/uploads --name rag-upload-service rag-upload-service:latest
-```
+To run with the rest of the platform, use the parent repository's `docker compose up` instead.
 
 Run with real AWS S3 and OpenSearch:
 
 ```powershell
 docker run --rm -p 8080:8080 `
-  -e AWS_S3_ENABLED=true `
-  -e OPENSEARCH_ENABLED=true `
-  -e SPRING_DATA_ELASTICSEARCH_REPOSITORIES_ENABLED=true `
+  -e SPRING_PROFILES_ACTIVE=prod `
   -e AWS_REGION=us-east-1 `
   -e AWS_S3_BUCKET=your-bucket-name `
   -e AWS_ACCESS_KEY_ID=your-access-key `
   -e AWS_SECRET_ACCESS_KEY=your-secret-key `
   -e OPENSEARCH_URIS=http://your-opensearch-host:9200 `
+  -e DOCUMENT_UPLOADED_QUEUE_URL=https://sqs.us-east-1.amazonaws.com/<account-id>/document-uploaded `
   --name rag-upload-service rag-upload-service:latest
 ```
 
