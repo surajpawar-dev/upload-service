@@ -66,9 +66,6 @@ public final class ApplicationConstants {
         public static final long MULTIPART_MIN_BYTES = 100L * 1024L * 1024L;
         public static final long MULTIPART_PART_SIZE_BYTES = 10L * 1024L * 1024L;
         public static final int PRESIGNED_URL_EXPIRATION_MINUTES = 15;
-        public static final String PDF_CONTENT_TYPE = "application/pdf";
-        public static final String PDF_EXTENSION = ".pdf";
-        public static final String PDF_MAGIC_HEADER = "%PDF-";
         public static final String CHECKSUM_ALGORITHM = "SHA-256";
 
         private Upload() {}
@@ -86,7 +83,8 @@ public final class ApplicationConstants {
         public static final String MULTIPART_UPLOAD_NOT_ALLOWED =
                 "This file is not configured for multipart upload";
         public static final String S3_OBJECT_NOT_FOUND = "S3 object was not found";
-        public static final String ONLY_PDF_ALLOWED = "Only PDF uploads are supported";
+        public static final String UNSUPPORTED_FILE_TYPE =
+                "Only PDF, Word (.docx), plain text, Markdown and HTML uploads are supported";
         public static final String FILE_SIZE_EXCEEDED = "File size exceeds the configured limit";
         public static final String BACKEND_FILE_METADATA_MISMATCH =
                 "Uploaded file does not match initiated metadata";

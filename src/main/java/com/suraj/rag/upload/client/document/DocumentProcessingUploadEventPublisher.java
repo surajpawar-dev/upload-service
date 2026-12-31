@@ -81,7 +81,7 @@ public class DocumentProcessingUploadEventPublisher implements UploadEventPublis
             throw new EventPublishException(ErrorMessage.EVENT_PUBLISH_FAILED, ex);
         }
         log.info(
-                "Submitted uploaded PDF to rag-document-processing-service fileId={} s3Key={}",
+                "Submitted uploaded document to rag-document-processing-service fileId={} s3Key={}",
                 document.getFileId(),
                 document.getS3Key());
     }

@@ -1,8 +1,21 @@
 # RAG Upload Service
 
-Spring Boot service that receives PDF uploads, stores them in Amazon S3, keeps upload metadata in
+Spring Boot service that receives document uploads (PDF, Word `.docx`, plain text, Markdown and
+HTML), stores them in Amazon S3, keeps upload metadata in
 OpenSearch, and tells `rag-document-processing-service` that a new file is ready by sending a
 message to the `document-uploaded` SQS queue.
+
+A file is accepted only when its extension and its content type name the same type. A file sent
+through the backend must also start the way that type does: `%PDF-` for a PDF, a zip header for a
+`.docx` file, and no zero bytes in the first 512 bytes for text, Markdown and HTML.
+
+| Type | Extensions | Content types |
+|---|---|---|
+| PDF | `.pdf` | `application/pdf` |
+| Word | `.docx` | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` |
+| Plain text | `.txt` | `text/plain` |
+| Markdown | `.md`, `.markdown` | `text/markdown`, `text/x-markdown`, `text/plain` |
+| HTML | `.html`, `.htm` | `text/html` |
 
 It does not extract text, chunk, embed or answer questions. Those steps belong to the other
 services of the Document RAG Platform.
@@ -204,7 +217,7 @@ support. `.env` is git-ignored.
 | `AWS_REGION` | `us-east-1` | Region for S3 and SQS |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | none | Use `test` / `test` for LocalStack. In AWS, use an IAM role instead |
 | `AWS_S3_ENABLED` | `true` | `false` stores files on local disk instead of S3 |
-| `AWS_S3_BUCKET` | `documents` | Bucket for uploaded PDFs |
+| `AWS_S3_BUCKET` | `documents` | Bucket for uploaded documents |
 | `AWS_S3_ENDPOINT` | `http://localhost:4566` | S3 endpoint override. Leave empty in AWS |
 | `AWS_S3_PUBLIC_ENDPOINT` | empty | Host used in presigned URLs when the browser reaches S3 at a different address than the service, as in Docker (`http://localhost:4566`) |
 | `AWS_S3_PATH_STYLE_ACCESS_ENABLED` | `true` | Path-style S3 URLs, needed for LocalStack |
@@ -221,7 +234,7 @@ support. `.env` is git-ignored.
 | `UPLOAD_MULTIPART_MIN_BYTES` | `104857600` (100 MB) | Smallest file that uses S3 multipart upload |
 | `UPLOAD_MULTIPART_PART_SIZE_BYTES` | `10485760` (10 MB) | Multipart part size |
 | `UPLOAD_PRESIGNED_URL_EXPIRATION_MINUTES` | `15` | How long presigned URLs stay valid |
-| `UPLOAD_MAX_FILE_SIZE_BYTES` | `1048576000` (1 GB) | Largest accepted PDF |
+| `UPLOAD_MAX_FILE_SIZE_BYTES` | `1048576000` (1 GB) | Largest accepted file |
 | `STORAGE_LOCAL_DIRECTORY` | `./data/uploads` | Folder used when `AWS_S3_ENABLED=false` |
 | `SECURITY_JWT_ENABLED` | `false` (`true` in dev, sit, uat and prod) | Require a token from `rag-auth-service` on every API call. Health and API docs stay open |
 | `SECURITY_JWT_ISSUER_URI` | `http://localhost:8084` | Expected `iss` claim. Must equal `AUTH_ISSUER` on the auth service |
@@ -320,7 +333,7 @@ Base path:
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
 | `POST` | `/api/uploads/initiate` | Create metadata and receive the selected upload strategy. |
-| `POST` | `/api/uploads/{fileId}/content` | Upload a small PDF through the backend. |
+| `POST` | `/api/uploads/{fileId}/content` | Upload a small file through the backend. |
 | `POST` | `/api/uploads/{fileId}/complete` | Complete a direct S3 upload after the browser uploads to S3. |
 | `POST` | `/api/uploads/{fileId}/multipart/complete` | Complete a multipart S3 upload. |
 | `GET` | `/api/uploads/{fileId}` | Fetch upload metadata. |

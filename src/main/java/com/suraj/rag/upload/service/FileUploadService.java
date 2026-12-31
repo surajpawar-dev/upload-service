@@ -1,6 +1,7 @@
 package com.suraj.rag.upload.service;
 
 import com.suraj.rag.upload.common.constants.ApplicationConstants;
+import com.suraj.rag.upload.common.enums.SupportedFileType;
 import com.suraj.rag.upload.common.enums.UploadStatus;
 import com.suraj.rag.upload.common.enums.UploadStrategy;
 import com.suraj.rag.upload.common.properties.UploadProperties;
@@ -16,15 +17,12 @@ import com.suraj.rag.upload.security.CurrentUser;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
-import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -301,12 +299,9 @@ public class FileUploadService {
     }
 
     private void validateInitiateRequest(InitiateUploadRequest request) {
-        if (!ApplicationConstants.Upload.PDF_CONTENT_TYPE.equalsIgnoreCase(request.getContentType())
-                || !request.getFileName()
-                        .toLowerCase(Locale.ROOT)
-                        .endsWith(ApplicationConstants.Upload.PDF_EXTENSION)) {
+        if (SupportedFileType.of(request.getFileName(), request.getContentType()).isEmpty()) {
             throw new InvalidUploadRequestException(
-                    ApplicationConstants.ErrorMessage.ONLY_PDF_ALLOWED);
+                    ApplicationConstants.ErrorMessage.UNSUPPORTED_FILE_TYPE);
         }
         if (request.getSize() > uploadProperties.getMaxFileSizeBytes()) {
             throw new InvalidUploadRequestException(
@@ -315,32 +310,20 @@ public class FileUploadService {
     }
 
     private void validateBackendFile(MultipartFile file) {
-        String contentType = file.getContentType();
-        if (contentType == null
-                || !ApplicationConstants.Upload.PDF_CONTENT_TYPE.equalsIgnoreCase(contentType)
+        Optional<SupportedFileType> fileType =
+                SupportedFileType.of(file.getOriginalFilename(), file.getContentType());
+        if (fileType.isEmpty()
                 || file.isEmpty()
                 || file.getSize() > uploadProperties.getMaxFileSizeBytes()
-                || !isPdfFileName(file.getOriginalFilename())
-                || !hasPdfHeader(file)) {
+                || !fileType.get().matchesContent(head(file))) {
             throw new InvalidUploadRequestException(
                     ApplicationConstants.ErrorMessage.BACKEND_FILE_METADATA_MISMATCH);
         }
     }
 
-    private boolean isPdfFileName(String fileName) {
-        return fileName != null
-                && fileName.toLowerCase(Locale.ROOT)
-                        .endsWith(ApplicationConstants.Upload.PDF_EXTENSION);
-    }
-
-    private boolean hasPdfHeader(MultipartFile file) {
-        byte[] expectedHeader =
-                ApplicationConstants.Upload.PDF_MAGIC_HEADER.getBytes(StandardCharsets.US_ASCII);
-        byte[] actualHeader = new byte[expectedHeader.length];
+    private byte[] head(MultipartFile file) {
         try (InputStream inputStream = file.getInputStream()) {
-            int bytesRead = inputStream.read(actualHeader);
-            return bytesRead == expectedHeader.length
-                    && Arrays.equals(expectedHeader, actualHeader);
+            return inputStream.readNBytes(SupportedFileType.SNIFF_BYTES);
         } catch (IOException ex) {
             throw new InvalidUploadRequestException(
                     ApplicationConstants.ErrorMessage.BACKEND_FILE_METADATA_MISMATCH);

@@ -15,7 +15,7 @@ public class InitiateUploadResponse {
     @Schema(description = "Generated file id")
     private String fileId;
 
-    @Schema(description = "Business book id associated with this PDF")
+    @Schema(description = "Business book id associated with this document")
     private String bookId;
 
     @Schema(description = "Document title")

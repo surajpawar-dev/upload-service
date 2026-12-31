@@ -21,7 +21,7 @@ import org.springframework.web.multipart.MultipartFile;
 @RestController
 @RequiredArgsConstructor
 @RequestMapping(Routes.UPLOADS)
-@Tag(name = "PDF Uploads", description = "PDF upload lifecycle and metadata APIs")
+@Tag(name = "Document Uploads", description = "Document upload lifecycle and metadata APIs")
 public class FileUploadController {
 
     private final FileUploadService fileUploadService;

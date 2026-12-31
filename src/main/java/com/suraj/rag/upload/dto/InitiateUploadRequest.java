@@ -7,12 +7,12 @@ import jakarta.validation.constraints.Positive;
 import lombok.Getter;
 import lombok.Setter;
 
-@Schema(description = "Request used to initiate a PDF upload")
+@Schema(description = "Request used to start a document upload (PDF, Word, text, Markdown or HTML)")
 @Getter
 @Setter
 public class InitiateUploadRequest {
 
-    @Schema(description = "Business book id associated with this PDF", example = "book-123")
+    @Schema(description = "Business book id associated with this document", example = "book-123")
     @NotBlank private String bookId;
 
     @Schema(description = "Document title", example = "Distributed Systems Notes")

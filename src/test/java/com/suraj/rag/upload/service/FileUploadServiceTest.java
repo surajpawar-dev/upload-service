@@ -46,6 +46,8 @@ class FileUploadServiceTest {
 
     private static final Instant NOW = Instant.parse("2026-12-31T10:00:00Z");
     private static final String PDF = "application/pdf";
+    private static final String DOCX =
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     private static final String CHECKSUM = "abc123";
     private static final byte[] PDF_BYTES = "%PDF-1.7 body".getBytes(StandardCharsets.US_ASCII);
     private static final long SMALL = 100;
@@ -132,7 +134,7 @@ class FileUploadServiceTest {
     }
 
     @Test
-    void onlyPdfsWithinTheSizeLimitAreAccepted() {
+    void onlySupportedFilesWithinTheSizeLimitAreAccepted() {
         InitiateUploadRequest wrongType = request(SMALL, "key-6");
         wrongType.setContentType("text/plain");
         InitiateUploadRequest wrongName = request(SMALL, "key-7");
@@ -228,6 +230,51 @@ class FileUploadServiceTest {
         assertThatThrownBy(() -> service.uploadThroughBackend(fileId, wrongName))
                 .isInstanceOf(InvalidUploadRequestException.class);
         assertThatThrownBy(() -> service.uploadThroughBackend(fileId, noType))
+                .isInstanceOf(InvalidUploadRequestException.class);
+    }
+
+    @Test
+    void wordTextMarkdownAndHtmlFilesCanBeUploaded() {
+        String[][] files = {
+            {"notes.docx", DOCX},
+            {"notes.txt", "text/plain"},
+            {"README.md", "text/markdown"},
+            {"page.html", "text/html; charset=utf-8"}
+        };
+        for (int i = 0; i < files.length; i++) {
+            InitiateUploadRequest request = request(SMALL, "type-" + i);
+            request.setFileName(files[i][0]);
+            request.setContentType(files[i][1]);
+
+            assertThat(service.initiateUpload(request).getFileId()).isNotBlank();
+        }
+    }
+
+    @Test
+    void aMarkdownFileIsStoredThroughTheBackend() {
+        String fileId = service.initiateUpload(request(SMALL, "key-md")).getFileId();
+        MockMultipartFile markdown =
+                new MockMultipartFile(
+                        "file",
+                        "README.md",
+                        "text/markdown",
+                        "# Title\n\nBody".getBytes(StandardCharsets.UTF_8));
+
+        assertThat(service.uploadThroughBackend(fileId, markdown).getStatus())
+                .isEqualTo(UploadStatus.UPLOADED);
+    }
+
+    @Test
+    void aTextFileWithBinaryContentOrAWordFileThatIsNotAnArchiveIsRejected() {
+        String fileId = service.initiateUpload(request(SMALL, "key-bin")).getFileId();
+        MockMultipartFile binary =
+                new MockMultipartFile("file", "notes.txt", "text/plain", new byte[] {'a', 0, 'b'});
+        MockMultipartFile fakeWord =
+                new MockMultipartFile("file", "notes.docx", DOCX, "hello".getBytes());
+
+        assertThatThrownBy(() -> service.uploadThroughBackend(fileId, binary))
+                .isInstanceOf(InvalidUploadRequestException.class);
+        assertThatThrownBy(() -> service.uploadThroughBackend(fileId, fakeWord))
                 .isInstanceOf(InvalidUploadRequestException.class);
     }
 

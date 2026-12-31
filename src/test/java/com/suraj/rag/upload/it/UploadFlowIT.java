@@ -217,10 +217,10 @@ class UploadFlowIT {
     }
 
     @Test
-    void onlyPdfsAreAccepted() throws Exception {
+    void unsupportedFileTypesAreRejected() throws Exception {
         Map<String, Object> request = initiateRequest(pdf(512), UUID.randomUUID().toString());
-        request.put("contentType", "text/plain");
-        request.put("fileName", "notes.txt");
+        request.put("contentType", "application/octet-stream");
+        request.put("fileName", "tool.exe");
 
         ResponseEntity<String> response =
                 rest.postForEntity(UPLOADS + "/initiate", request, String.class);

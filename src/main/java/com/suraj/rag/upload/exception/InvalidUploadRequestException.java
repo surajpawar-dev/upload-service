@@ -2,7 +2,7 @@ package com.suraj.rag.upload.exception;
 
 import com.suraj.rag.upload.platform.error.ApplicationException;
 
-/** The request does not describe a valid PDF upload. */
+/** The request does not describe a valid document upload. */
 public class InvalidUploadRequestException extends ApplicationException {
 
     public InvalidUploadRequestException(String message) {
