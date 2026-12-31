@@ -33,6 +33,85 @@ The service needs these at runtime:
 - an SQS queue named `document-uploaded` (LocalStack locally),
 - OpenSearch 2.x for upload metadata.
 
+## Required configuration
+
+Everything this service needs from outside, where it comes from on your machine, and what to
+create in a real AWS account.
+
+| Resource | Default name | Locally | In AWS (dev, staging, prod) |
+| --- | --- | --- | --- |
+| S3 bucket | `documents` | Created by LocalStack's init script, with CORS | Create it once (below). Must be the same bucket the processing service reads |
+| S3 bucket CORS | allow `GET`, `PUT`, `POST`, `HEAD` from the UI's origin | Set by the init script | Needed only for direct browser uploads (files over 10 MB) |
+| SQS queue | `document-uploaded` | Created by the init script | Create it with a dead-letter queue (below) |
+| SQS dead-letter queue | `document-uploaded-dlq` | Created by the init script | Create it, then point `document-uploaded` at it |
+| OpenSearch index | `files` | Created by the service on startup | The same: the service creates it if it is missing. The OpenSearch user needs permission to create it |
+| AWS credentials | none | `test` / `test` (LocalStack accepts anything) | An IAM role on the service (ECS task role, EKS IRSA or EC2 instance profile) |
+
+### Environment variables you must set
+
+| Variable | Locally | In AWS | Meaning |
+| --- | --- | --- | --- |
+| `SPRING_PROFILES_ACTIVE` | optional (`local`) | **required**: `prod` | Picks the settings profile |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | **required**: `test` / `test` | not set (the IAM role is used) | AWS credentials |
+| `AWS_REGION` | optional (`us-east-1`) | **required** | Region of the bucket and queue |
+| `AWS_S3_BUCKET` | optional (`documents`) | **required** | Bucket name |
+| `DOCUMENT_UPLOADED_QUEUE_URL` | optional (LocalStack URL) | **required** | Full queue URL, like `https://sqs.<region>.amazonaws.com/<account-id>/document-uploaded` |
+| `OPENSEARCH_URIS` | optional (`http://localhost:9200`) | **required** | OpenSearch address, `https://…` |
+| `OPENSEARCH_USERNAME` / `OPENSEARCH_PASSWORD` | not needed | required if fine-grained access control is on | OpenSearch login |
+| `CORS_ALLOWED_ORIGINS` | optional | **required** if the UI is on another origin | The UI's address, like `https://rag.example.com` |
+| `AWS_S3_ENDPOINT` / `AWS_SQS_ENDPOINT` | LocalStack URL | **leave empty** | Endpoint overrides, for LocalStack only |
+
+Everything else in [Configuration](#configuration) has a working default.
+
+### Create the AWS resources
+
+With the AWS CLI signed in to the target account (replace the region, account id and UI
+origin):
+
+```bash
+REGION=us-east-1
+BUCKET=documents            # S3 bucket names are global, so you will likely need a unique one
+
+aws s3api create-bucket --bucket "$BUCKET" --region "$REGION"   # outside us-east-1 add:
+#   --create-bucket-configuration LocationConstraint=$REGION
+aws s3api put-public-access-block --bucket "$BUCKET" --public-access-block-configuration \
+  BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+aws s3api put-bucket-cors --bucket "$BUCKET" --cors-configuration '{"CORSRules":[{
+  "AllowedOrigins":["https://rag.example.com"],"AllowedMethods":["GET","PUT","POST","HEAD"],
+  "AllowedHeaders":["*"],"ExposeHeaders":["ETag"],"MaxAgeSeconds":3000}]}'
+
+DLQ_URL=$(aws sqs create-queue --queue-name document-uploaded-dlq --query QueueUrl --output text)
+DLQ_ARN=$(aws sqs get-queue-attributes --queue-url "$DLQ_URL" --attribute-names QueueArn \
+  --query Attributes.QueueArn --output text)
+aws sqs create-queue --queue-name document-uploaded --attributes "{\"VisibilityTimeout\":\"300\",
+  \"RedrivePolicy\":\"{\\\"deadLetterTargetArn\\\":\\\"$DLQ_ARN\\\",\\\"maxReceiveCount\\\":\\\"5\\\"}\"}"
+```
+
+The parent repository's README has one script that creates the resources for all services.
+
+IAM policy for this service's role:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
+      "Resource": "arn:aws:s3:::documents/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "sqs:SendMessage",
+      "Resource": "arn:aws:sqs:us-east-1:<account-id>:document-uploaded"
+    }
+  ]
+}
+```
+
+Add `logs:CreateLogStream` and `logs:PutLogEvents` on the log group if you run with the
+`cloudwatch` profile.
+
 ## Quick start
 
 ### Option 1: run the whole platform (recommended)
@@ -565,9 +644,7 @@ CORS_ALLOWED_ORIGINS=https://your-ui.example.com
   uses the real endpoints, and keep `AWS_S3_PATH_STYLE_ACCESS_ENABLED=false`.
 - Give the service credentials through an IAM role (ECS task role, EKS IRSA or an EC2 instance
   profile), never through access keys in variables.
-- IAM permissions it needs: `s3:PutObject`, `s3:GetObject`, `s3:HeadObject`,
-  `s3:CreateMultipartUpload`, `s3:UploadPart`, `s3:CompleteMultipartUpload`,
-  `s3:AbortMultipartUpload` on the bucket, and `sqs:SendMessage` on the `document-uploaded` queue.
+- IAM permissions it needs are listed under [Required configuration](#required-configuration).
 - Give the queue a dead-letter queue. The processing service is the consumer, so its
   visibility timeout should be longer than one document's processing time.
 - The service creates the OpenSearch `files` index on startup if it is missing.
