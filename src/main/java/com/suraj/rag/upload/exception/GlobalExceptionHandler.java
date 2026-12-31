@@ -7,9 +7,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.ErrorResponseException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -43,6 +46,23 @@ public class GlobalExceptionHandler {
                         .map(error -> error.getField() + ": " + error.getDefaultMessage())
                         .orElse("Request validation failed");
         return build(HttpStatus.BAD_REQUEST, message, request);
+    }
+
+    /**
+     * Keeps framework errors such as an unknown path (404) or wrong method (405) at their own
+     * status.
+     */
+    @ExceptionHandler({
+        ErrorResponseException.class,
+        NoResourceFoundException.class,
+        HttpRequestMethodNotSupportedException.class
+    })
+    public ResponseEntity<ApiErrorResponse> handleFrameworkError(
+            Exception ex, HttpServletRequest request) {
+        HttpStatus status =
+                HttpStatus.valueOf(
+                        ((org.springframework.web.ErrorResponse) ex).getStatusCode().value());
+        return build(status, status.getReasonPhrase(), request);
     }
 
     @ExceptionHandler(Exception.class)
