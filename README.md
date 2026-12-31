@@ -38,7 +38,7 @@ The service needs these at runtime:
 Everything this service needs from outside, where it comes from on your machine, and what to
 create in a real AWS account.
 
-| Resource | Default name | Locally | In AWS (dev, staging, prod) |
+| Resource | Default name | Locally | In AWS (dev, sit, uat, prod) |
 | --- | --- | --- | --- |
 | S3 bucket | `documents` | Created by LocalStack's init script, with CORS | Create it once (below). Must be the same bucket the processing service reads |
 | S3 bucket CORS | allow `GET`, `PUT`, `POST`, `HEAD` from the UI's origin | Set by the init script | Needed only for direct browser uploads (files over 10 MB) |
@@ -46,13 +46,13 @@ create in a real AWS account.
 | SQS dead-letter queue | `document-uploaded-dlq` | Created by the init script | Create it, then point `document-uploaded` at it |
 | OpenSearch index | `files` | Created by the service on startup | The same: the service creates it if it is missing. The OpenSearch user needs permission to create it |
 | AWS credentials | none | `test` / `test` (LocalStack accepts anything) | An IAM role on the service (ECS task role, EKS IRSA or EC2 instance profile) |
-| Auth service | `rag-auth-service` | Off locally (`SECURITY_JWT_ENABLED=false`). The parent platform turns it on and runs the auth service on port 8084 | `rag-auth-service` on an internal address. Login is on by default in `prod` |
+| Auth service | `rag-auth-service` | Off locally (`SECURITY_JWT_ENABLED=false`). The parent platform turns it on and runs the auth service on port 8084 | `rag-auth-service` on an internal address. Login is on by default in dev, sit, uat and prod |
 
 ### Environment variables you must set
 
 | Variable | Locally | In AWS | Meaning |
 | --- | --- | --- | --- |
-| `SPRING_PROFILES_ACTIVE` | optional (`local`) | **required**: `prod` | Picks the settings profile |
+| `SPRING_PROFILES_ACTIVE` | optional (`local`) | **required**: `dev`, `sit`, `uat` or `prod` | Picks the settings profile |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | **required**: `test` / `test` | not set (the IAM role is used) | AWS credentials |
 | `AWS_REGION` | optional (`us-east-1`) | **required** | Region of the bucket and queue |
 | `AWS_S3_BUCKET` | optional (`documents`) | **required** | Bucket name |
@@ -190,7 +190,7 @@ need S3.
 ## Configuration
 
 Settings live in `src/main/resources/application.properties`, with profile overrides in
-`application-local.properties` and `application-prod.properties`. Every setting can be overridden
+`application-local.properties`, `application-cloud.properties` (shared by dev, sit, uat and prod) and one small file per environment. Every setting can be overridden
 with an environment variable.
 
 Copy `.env.example` to `.env` to keep your own values. Spring Boot does not read `.env` by itself,
@@ -199,7 +199,7 @@ support. `.env` is git-ignored.
 
 | Variable | Default (`local` profile) | Purpose |
 | --- | --- | --- |
-| `SPRING_PROFILES_ACTIVE` | `local` | `local` for LocalStack and local OpenSearch, `prod` for real AWS |
+| `SPRING_PROFILES_ACTIVE` | `local` | `local` for LocalStack and local OpenSearch, `dev`, `sit`, `uat` or `prod` for a shared environment |
 | `SERVER_PORT` | `8080` | HTTP port |
 | `AWS_REGION` | `us-east-1` | Region for S3 and SQS |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | none | Use `test` / `test` for LocalStack. In AWS, use an IAM role instead |
@@ -223,7 +223,7 @@ support. `.env` is git-ignored.
 | `UPLOAD_PRESIGNED_URL_EXPIRATION_MINUTES` | `15` | How long presigned URLs stay valid |
 | `UPLOAD_MAX_FILE_SIZE_BYTES` | `1048576000` (1 GB) | Largest accepted PDF |
 | `STORAGE_LOCAL_DIRECTORY` | `./data/uploads` | Folder used when `AWS_S3_ENABLED=false` |
-| `SECURITY_JWT_ENABLED` | `false` (`true` in `prod`) | Require a token from `rag-auth-service` on every API call. Health and API docs stay open |
+| `SECURITY_JWT_ENABLED` | `false` (`true` in dev, sit, uat and prod) | Require a token from `rag-auth-service` on every API call. Health and API docs stay open |
 | `SECURITY_JWT_ISSUER_URI` | `http://localhost:8084` | Expected `iss` claim. Must equal `AUTH_ISSUER` on the auth service |
 | `SECURITY_JWT_JWK_SET_URI` | `<issuer>/.well-known/jwks.json` | Where the public keys are, when the issuer address is not reachable from this service (in Docker, `http://auth-service:8080/.well-known/jwks.json`) |
 | `SECURITY_JWT_AUDIENCE` | `rag-platform` | Expected `aud` claim |
@@ -643,11 +643,11 @@ start, complete and multipart complete are written as audit lines with the user 
 
 ## Higher environments
 
-Run with `SPRING_PROFILES_ACTIVE=prod`. The `prod` profile has no local defaults, so startup
+Run with `SPRING_PROFILES_ACTIVE` set to `dev`, `sit`, `uat` or `prod`. Each starts from the `cloud` profile, which has no local defaults, and then reads its settings file from S3 (see `config/s3` in the platform repo). The `cloud` profile has no local defaults, so startup
 fails if a required value is missing.
 
 ```text
-SPRING_PROFILES_ACTIVE=prod
+SPRING_PROFILES_ACTIVE=prod   # or dev, sit, uat
 AWS_REGION=us-east-1
 AWS_S3_BUCKET=documents-prod
 OPENSEARCH_URIS=https://opensearch-prod.example.com
@@ -667,7 +667,7 @@ CORS_ALLOWED_ORIGINS=https://your-ui.example.com
   visibility timeout should be longer than one document's processing time.
 - The service creates the OpenSearch `files` index on startup if it is missing.
 - Use private networking and TLS for OpenSearch.
-- **Login:** on by default in `prod`. Set `SECURITY_JWT_ISSUER_URI` (and
+- **Login:** on by default in dev, sit, uat and prod. Set `SECURITY_JWT_ISSUER_URI` (and
   `SECURITY_JWT_JWK_SET_URI` if the issuer address is not reachable from here) to
   `rag-auth-service`. Turn it off with `SECURITY_JWT_ENABLED=false` only inside a private
   network.
