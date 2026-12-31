@@ -15,11 +15,8 @@ import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
 @Component
-@ConditionalOnProperty(
-        prefix = "app.document-processing",
-        name = "enabled",
-        havingValue = "true",
-        matchIfMissing = true)
+@ConditionalOnProperty(prefix = "app.document-processing", name = "publisher", havingValue = "http")
+/** Calls the processing service's REST API directly. Use when SQS is not available. */
 public class DocumentProcessingUploadEventPublisher implements UploadEventPublisher {
 
     private static final Logger log =
@@ -50,7 +47,8 @@ public class DocumentProcessingUploadEventPublisher implements UploadEventPublis
                         s3Properties.getS3().getBucketName(),
                         document.getS3Key(),
                         document.getChecksum(),
-                        properties.getLanguage());
+                        properties.getLanguage(),
+                        document.getFileId());
         restTemplate.postForObject("/documents/process", request, Object.class);
         log.info(
                 "Submitted uploaded PDF to rag-document-processing-service fileId={} s3Key={}",

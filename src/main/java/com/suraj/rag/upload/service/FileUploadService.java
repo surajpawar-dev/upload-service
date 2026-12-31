@@ -314,10 +314,13 @@ public class FileUploadService {
     }
 
     private FileMetadataResponse markUploaded(FileDocument document) {
+        // Hand the file to processing first. If that fails the upload is not marked UPLOADED, so
+        // the client can call complete again and the hand-off is retried. Processing ignores
+        // duplicate hand-offs for the same file id.
+        uploadEventPublisher.publishUploadCompleted(document);
         document.setStatus(UploadStatus.UPLOADED);
         document.setUpdatedAt(Instant.now());
         fileMetadataRepository.save(document);
-        uploadEventPublisher.publishUploadCompleted(document);
         log.info("Upload completed fileId={}", document.getFileId());
         return toResponse(document);
     }

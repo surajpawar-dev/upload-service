@@ -155,8 +155,8 @@ OPENSEARCH_URIS=https://opensearch-prod.example.com
 OPENSEARCH_USERNAME=<from-secret>
 OPENSEARCH_PASSWORD=<from-secret>
 
-DOCUMENT_PROCESSING_ENABLED=true
-DOCUMENT_PROCESSING_BASE_URL=https://document-processing.internal.example.com
+DOCUMENT_PROCESSING_PUBLISHER=sqs
+DOCUMENT_UPLOADED_QUEUE_URL=https://sqs.us-east-1.amazonaws.com/<account-id>/document-uploaded
 
 CLOUDWATCH_LOG_STREAM=prod
 ```
@@ -173,6 +173,7 @@ Required AWS permissions:
 ```text
 s3:PutObject
 s3:GetObject
+sqs:SendMessage (on the document-uploaded queue)
 s3:HeadObject
 s3:AbortMultipartUpload
 s3:CreateMultipartUpload
