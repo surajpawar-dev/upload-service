@@ -72,7 +72,8 @@ public class SqsUploadEventPublisher implements UploadEventPublisher {
                         document.getChecksum(),
                         properties.getLanguage(),
                         document.getUploadedBy(),
-                        clock.instant());
+                        clock.instant(),
+                        document.getTitle());
         var request = SendMessageRequest.builder().queueUrl(queueUrl).messageBody(toJson(event));
         if (queueUrl.endsWith(FIFO_SUFFIX)) {
             request.messageGroupId(document.getFileId())

@@ -44,6 +44,7 @@ class SqsUploadEventPublisherTest {
         assertThat(body.get("documentId").asText()).isEqualTo("file-1");
         assertThat(body.get("s3Bucket").asText()).isEqualTo("documents");
         assertThat(body.get("ownerId").asText()).isEqualTo("user-1");
+        assertThat(body.get("title").asText()).isEqualTo("Meeting notes");
         assertThat(sent.messageGroupId()).isNull();
     }
 
@@ -103,6 +104,7 @@ class SqsUploadEventPublisherTest {
         return FileDocument.builder()
                 .fileId("file-1")
                 .fileName("notes.pdf")
+                .title("Meeting notes")
                 .contentType("application/pdf")
                 .size(10L)
                 .s3Key("file-1/notes.pdf")

@@ -12,4 +12,5 @@ public record ProcessDocumentRequest(
         String language,
         String documentId,
         String ownerId,
-        Long sizeBytes) {}
+        Long sizeBytes,
+        String title) {}

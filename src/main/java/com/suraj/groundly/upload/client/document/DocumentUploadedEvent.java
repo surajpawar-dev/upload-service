@@ -16,4 +16,5 @@ public record DocumentUploadedEvent(
         String checksum,
         String language,
         String ownerId,
-        Instant uploadedAt) {}
+        Instant uploadedAt,
+        String title) {}
