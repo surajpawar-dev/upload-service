@@ -42,6 +42,7 @@ public final class ApplicationConstants {
         public static final String CONTENT = "/{fileId}/content";
         public static final String COMPLETE = "/{fileId}/complete";
         public static final String COMPLETE_MULTIPART = "/{fileId}/multipart/complete";
+        public static final String IMPORT = "/import";
 
         private Routes() {}
     }

@@ -51,6 +51,41 @@ public enum SupportedFileType {
                 .findFirst();
     }
 
+    /** The content type files of this type are stored with. */
+    public String primaryContentType() {
+        return contentTypes.get(0);
+    }
+
+    /** The extension a file of this type is given when it has none. */
+    public String primaryExtension() {
+        return extensions.get(0);
+    }
+
+    /** Whether the file name ends with one of this type's extensions. */
+    public boolean hasExtension(String fileName) {
+        String name = fileName.toLowerCase(Locale.ROOT);
+        return extensions.stream().anyMatch(name::endsWith);
+    }
+
+    /** The type whose extension the file name has, if any. */
+    public static Optional<SupportedFileType> byExtension(String fileName) {
+        if (fileName == null) {
+            return Optional.empty();
+        }
+        return Arrays.stream(values()).filter(type -> type.hasExtension(fileName)).findFirst();
+    }
+
+    /** The type that a content type names, ignoring parameters such as charset. */
+    public static Optional<SupportedFileType> byContentType(String contentType) {
+        if (contentType == null) {
+            return Optional.empty();
+        }
+        String type = baseType(contentType);
+        return Arrays.stream(values())
+                .filter(fileType -> fileType.contentTypes.contains(type))
+                .findFirst();
+    }
+
     /**
      * Whether the first bytes of a file fit this type: the type's signature for binary files, and
      * no zero bytes for text files.
