@@ -1,8 +1,8 @@
-# RAG Upload Service
+# Groundly Upload Service
 
 Spring Boot service that receives document uploads (PDF, Word `.docx`, plain text, Markdown and
 HTML), stores them in Amazon S3, keeps upload metadata in
-OpenSearch, and tells `rag-document-processing-service` that a new file is ready by sending a
+OpenSearch, and tells `groundly-document-processing-service` that a new file is ready by sending a
 message to the `document-uploaded` SQS queue.
 
 A file is accepted only when its extension and its content type name the same type. A file sent
@@ -18,14 +18,14 @@ through the backend must also start the way that type does: `%PDF-` for a PDF, a
 | HTML | `.html`, `.htm` | `text/html` |
 
 It does not extract text, chunk, embed or answer questions. Those steps belong to the other
-services of the Document RAG Platform.
+services of the Groundly.
 
 ## Where it fits
 
 ```text
-client / rag-ui ──► rag-upload-service ──► S3 bucket (the PDF)
+client / groundly-ui ──► groundly-upload-service ──► S3 bucket (the PDF)
                           │
-                          └─► SQS document-uploaded ──► rag-document-processing-service
+                          └─► SQS document-uploaded ──► groundly-document-processing-service
 ```
 
 The `fileId` this service returns is the document id used by every other service, so the same id
@@ -59,7 +59,7 @@ create in a real AWS account.
 | SQS dead-letter queue | `document-uploaded-dlq` | Created by the init script | Create it, then point `document-uploaded` at it |
 | OpenSearch index | `files` | Created by the service on startup | The same: the service creates it if it is missing. The OpenSearch user needs permission to create it |
 | AWS credentials | none | `test` / `test` (LocalStack accepts anything) | An IAM role on the service (ECS task role, EKS IRSA or EC2 instance profile) |
-| Auth service | `rag-auth-service` | Off locally (`SECURITY_JWT_ENABLED=false`). The parent platform turns it on and runs the auth service on port 8084 | `rag-auth-service` on an internal address. Login is on by default in dev, sit, uat and prod |
+| Auth service | `groundly-auth-service` | Off locally (`SECURITY_JWT_ENABLED=false`). The parent platform turns it on and runs the auth service on port 8084 | `groundly-auth-service` on an internal address. Login is on by default in dev, sit, uat and prod |
 
 ### Environment variables you must set
 
@@ -72,7 +72,7 @@ create in a real AWS account.
 | `DOCUMENT_UPLOADED_QUEUE_URL` | optional (LocalStack URL) | **required** | Full queue URL, like `https://sqs.<region>.amazonaws.com/<account-id>/document-uploaded` |
 | `OPENSEARCH_URIS` | optional (`http://localhost:9200`) | **required** | OpenSearch address, `https://…` |
 | `OPENSEARCH_USERNAME` / `OPENSEARCH_PASSWORD` | not needed | required if fine-grained access control is on | OpenSearch login |
-| `CORS_ALLOWED_ORIGINS` | optional | **required** if the UI is on another origin | The UI's address, like `https://rag.example.com` |
+| `CORS_ALLOWED_ORIGINS` | optional | **required** if the UI is on another origin | The UI's address, like `https://groundly.example.com` |
 | `AWS_S3_ENDPOINT` / `AWS_SQS_ENDPOINT` | LocalStack URL | **leave empty** | Endpoint overrides, for LocalStack only |
 | `SECURITY_JWT_ISSUER_URI` | not needed | **required** while login is on | The auth service's `AUTH_ISSUER`, for example `https://auth.internal.example.com` |
 | `AUTH_TOKEN_URI` / `AUTH_CLIENT_SECRET` | not needed | **required** only with `DOCUMENT_PROCESSING_PUBLISHER=http` and login on | The auth service's `/oauth2/token` and the `upload-service` secret |
@@ -93,7 +93,7 @@ aws s3api create-bucket --bucket "$BUCKET" --region "$REGION"   # outside us-eas
 aws s3api put-public-access-block --bucket "$BUCKET" --public-access-block-configuration \
   BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
 aws s3api put-bucket-cors --bucket "$BUCKET" --cors-configuration '{"CORSRules":[{
-  "AllowedOrigins":["https://rag.example.com"],"AllowedMethods":["GET","PUT","POST","HEAD"],
+  "AllowedOrigins":["https://groundly.example.com"],"AllowedMethods":["GET","PUT","POST","HEAD"],
   "AllowedHeaders":["*"],"ExposeHeaders":["ETag"],"MaxAgeSeconds":3000}]}'
 
 DLQ_URL=$(aws sqs create-queue --queue-name document-uploaded-dlq --query QueueUrl --output text)
@@ -239,10 +239,10 @@ support. `.env` is git-ignored.
 | `STORAGE_LIMIT_BYTES` | `1073741824` (1 GB) | Total size of the documents one person may keep; `0` turns the limit off |
 | `USAGE_TIME_ZONE` | `UTC` | Where the day starts and ends for the daily limit |
 | `STORAGE_LOCAL_DIRECTORY` | `./data/uploads` | Folder used when `AWS_S3_ENABLED=false` |
-| `SECURITY_JWT_ENABLED` | `false` (`true` in dev, sit, uat and prod) | Require a token from `rag-auth-service` on every API call. Health and API docs stay open |
+| `SECURITY_JWT_ENABLED` | `false` (`true` in dev, sit, uat and prod) | Require a token from `groundly-auth-service` on every API call. Health and API docs stay open |
 | `SECURITY_JWT_ISSUER_URI` | `http://localhost:8084` | Expected `iss` claim. Must equal `AUTH_ISSUER` on the auth service |
 | `SECURITY_JWT_JWK_SET_URI` | `<issuer>/.well-known/jwks.json` | Where the public keys are, when the issuer address is not reachable from this service (in Docker, `http://auth-service:8080/.well-known/jwks.json`) |
-| `SECURITY_JWT_AUDIENCE` | `rag-platform` | Expected `aud` claim |
+| `SECURITY_JWT_AUDIENCE` | `groundly` | Expected `aud` claim |
 | `AUTH_TOKEN_URI` | `http://localhost:8084/oauth2/token` | Where this service gets its own token |
 | `AUTH_CLIENT_ID` / `AUTH_CLIENT_SECRET` | `upload-service` / empty | This service's account on the auth service. With an empty secret, calls go out without a token |
 
@@ -252,7 +252,7 @@ you raise `UPLOAD_SMALL_FILE_MAX_BYTES` above 100 MB.
 ## Login
 
 With `SECURITY_JWT_ENABLED=true`, every API call needs `Authorization: Bearer <token>` with a
-token signed by `rag-auth-service`. Calls come from the UI. Outgoing calls: Its own token only when `DOCUMENT_PROCESSING_PUBLISHER=http`; the SQS hand-off needs none.
+token signed by `groundly-auth-service`. Calls come from the UI. Outgoing calls: Its own token only when `DOCUMENT_PROCESSING_PUBLISHER=http`; the SQS hand-off needs none.
 
 The service checks the signature against the auth service's public keys (fetched on the first
 request and cached, so startup does not wait for the auth service), the expiry, the issuer and
@@ -261,7 +261,7 @@ the audience. Health checks, metrics and the API docs stay open.
 ```bash
 TOKEN=$(curl -s -X POST http://localhost:8084/api/v1/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"email":"admin@rag.local","password":"admin12345"}' | jq -r .accessToken)
+  -d '{"email":"admin@groundly.local","password":"admin12345"}' | jq -r .accessToken)
 ```
 
 Then add `-H "Authorization: Bearer $TOKEN"` to the requests below. With login off (the local
@@ -584,7 +584,7 @@ Errors are RFC 7807 problems (`application/problem+json`) with a stable `code`:
 
 ```json
 {
-  "type": "urn:rag:problem:upload-limit-reached",
+  "type": "urn:groundly:problem:upload-limit-reached",
   "title": "Daily upload limit reached",
   "status": 429,
   "detail": "You have used all 100 uploads for today. You can upload again after midnight (UTC).",
@@ -732,11 +732,11 @@ CORS_ALLOWED_ORIGINS=https://your-ui.example.com
 - Use private networking and TLS for OpenSearch.
 - **Login:** on by default in dev, sit, uat and prod. Set `SECURITY_JWT_ISSUER_URI` (and
   `SECURITY_JWT_JWK_SET_URI` if the issuer address is not reachable from here) to
-  `rag-auth-service`. Turn it off with `SECURITY_JWT_ENABLED=false` only inside a private
+  `groundly-auth-service`. Turn it off with `SECURITY_JWT_ENABLED=false` only inside a private
   network.
 
 ## Out of scope
 
 This service does not extract text, parse or chunk PDFs, create embeddings, write vectors or call
-an LLM. Those steps run in `rag-document-processing-service`, `rag-embedding-service` and
-`rag-query-service`, triggered by the upload event.
+an LLM. Those steps run in `groundly-document-processing-service`, `groundly-embedding-service` and
+`groundly-query-service`, triggered by the upload event.

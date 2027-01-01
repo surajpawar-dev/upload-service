@@ -8,10 +8,10 @@
     <relativePath/>
     <!-- lookup parent from repository -->
   </parent>
-  <groupId>com.suraj.rag</groupId>
-  <artifactId>rag-upload-service</artifactId>
+  <groupId>com.suraj.groundly</groupId>
+  <artifactId>groundly-upload-service</artifactId>
   <version>0.0.1-SNAPSHOT</version>
-  <name>rag-upload-service</name>
+  <name>groundly-upload-service</name>
   <description>Spring Boot service for file upload metadata and S3 integration</description>
   <url/>
   <licenses>
@@ -43,8 +43,8 @@
     <jacoco.minimum.line>0.80</jacoco.minimum.line>
     <jacoco.minimum.branch>0.65</jacoco.minimum.branch>
     <sonar.maven.version>4.0.0.4121</sonar.maven.version>
-    <sonar.projectKey>rag-upload-service</sonar.projectKey>
-    <sonar.projectName>rag-upload-service</sonar.projectName>
+    <sonar.projectKey>groundly-upload-service</sonar.projectKey>
+    <sonar.projectName>groundly-upload-service</sonar.projectName>
     <sonar.coverage.jacoco.xmlReportPaths>${project.build.directory}/site/jacoco/jacoco.xml</sonar.coverage.jacoco.xmlReportPaths>
     <sonar.coverage.exclusions>**/*Application.java,**/dto/**,**/config/*Properties.java</sonar.coverage.exclusions>
     <sonar.cpd.exclusions>**/dto/**</sonar.cpd.exclusions>

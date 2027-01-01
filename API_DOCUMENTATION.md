@@ -23,7 +23,7 @@ GET /actuator/health
 Build the image:
 
 ```powershell
-docker build -t rag-upload-service:latest .
+docker build -t groundly-upload-service:latest .
 ```
 
 Run on its own, without AWS or OpenSearch (metadata in memory, files on local disk, upload event
@@ -34,13 +34,13 @@ docker run --rm -p 8080:8080 `
   -e AWS_S3_ENABLED=false `
   -e OPENSEARCH_ENABLED=false `
   -e DOCUMENT_PROCESSING_PUBLISHER=logging `
-  --name rag-upload-service rag-upload-service:latest
+  --name groundly-upload-service groundly-upload-service:latest
 ```
 
 Allow a different frontend origin with `-e CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173`.
 
 In this mode uploaded files go to `/app/data/uploads` inside the container. Add
-`-v rag-upload-service-data:/app/data/uploads` to keep them after the container is removed.
+`-v groundly-upload-service-data:/app/data/uploads` to keep them after the container is removed.
 
 To run with the rest of the platform, use the parent repository's `docker compose up` instead.
 
@@ -55,7 +55,7 @@ docker run --rm -p 8080:8080 `
   -e AWS_SECRET_ACCESS_KEY=your-secret-key `
   -e OPENSEARCH_URIS=http://your-opensearch-host:9200 `
   -e DOCUMENT_UPLOADED_QUEUE_URL=https://sqs.us-east-1.amazonaws.com/<account-id>/document-uploaded `
-  --name rag-upload-service rag-upload-service:latest
+  --name groundly-upload-service groundly-upload-service:latest
 ```
 
 ## Initiate Upload

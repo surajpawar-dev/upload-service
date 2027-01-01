@@ -1,4 +1,4 @@
-# Runs rag-upload-service on its own, with only the infrastructure it needs.
+# Runs groundly-upload-service on its own, with only the infrastructure it needs.
 #
 #   docker compose up -d                  LocalStack (S3 + SQS) and OpenSearch, for running the
 #                                         service from your IDE or ./mvnw with the local profile
@@ -6,7 +6,7 @@
 #
 # Uploads end with a message on the document-uploaded queue. Nothing consumes it here; see
 # README.md for how to read it. Stop the parent platform first: both use the same host ports.
-name: rag-upload-service
+name: groundly-upload-service
 
 # Spring Boot readiness probe without needing curl in the image.
 x-spring-healthcheck: &spring-healthcheck
@@ -56,7 +56,7 @@ services:
       timeout: 10s
       retries: 30
 
-  rag-upload-service:
+  groundly-upload-service:
     profiles: ["app"]
     build: .
     depends_on:
