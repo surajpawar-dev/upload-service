@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.suraj.groundly.upload.client.document.DocumentUsageClient;
+import com.suraj.groundly.upload.common.properties.UploadProperties;
 import com.suraj.groundly.upload.common.properties.UsageLimitProperties;
 import com.suraj.groundly.upload.dto.UploadUsageResponse;
 import com.suraj.groundly.upload.exception.ErrorCode;
@@ -133,6 +134,7 @@ class UsageLimitServiceTest {
                         documentUsage,
                         currentUser,
                         new UsageLimitProperties(100, GIB, india),
+                        new UploadProperties(),
                         Clock.fixed(NOW, ZoneOffset.UTC));
 
         assertThat(service.usage().resetsAt()).isEqualTo(Instant.parse("2026-12-31T18:30:00Z"));
@@ -164,6 +166,7 @@ class UsageLimitServiceTest {
                 documentUsage,
                 currentUser,
                 new UsageLimitProperties(uploadsPerDay, storageBytes, ZoneOffset.UTC),
+                new UploadProperties(),
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }
 

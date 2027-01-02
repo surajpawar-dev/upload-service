@@ -44,9 +44,9 @@ class LocalObjectStorageServiceTest {
     void linksPointAtLocalFiles() {
         LocalObjectStorageService storage = storage();
 
-        assertThat(storage.presignPutObject("file-1/a.pdf", "application/pdf").getProtocol())
+        assertThat(storage.presignPutObject("file-1/a.pdf", "application/pdf", 10).getProtocol())
                 .isEqualTo("file");
-        assertThat(storage.presignUploadPart("file-1/a.pdf", "up", 2).toString())
+        assertThat(storage.presignUploadPart("file-1/a.pdf", "up", 2, 10).toString())
                 .endsWith("a.pdf.part-2");
         assertThat(storage.initiateMultipartUpload("file-1/a.pdf", "application/pdf"))
                 .isEqualTo("local-" + NOW.toEpochMilli());

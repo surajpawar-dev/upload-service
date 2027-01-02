@@ -1,6 +1,7 @@
 package com.suraj.groundly.upload.service.usage;
 
 import com.suraj.groundly.upload.client.document.DocumentUsageClient;
+import com.suraj.groundly.upload.common.properties.UploadProperties;
 import com.suraj.groundly.upload.common.properties.UsageLimitProperties;
 import com.suraj.groundly.upload.dto.UploadUsageResponse;
 import com.suraj.groundly.upload.exception.ErrorCode;
@@ -30,6 +31,7 @@ public class UsageLimitService {
     private final DocumentUsageClient documentUsageClient;
     private final CurrentUser currentUser;
     private final UsageLimitProperties limits;
+    private final UploadProperties uploadProperties;
     private final Clock clock;
 
     public UsageLimitService(
@@ -37,11 +39,13 @@ public class UsageLimitService {
             DocumentUsageClient documentUsageClient,
             CurrentUser currentUser,
             UsageLimitProperties limits,
+            UploadProperties uploadProperties,
             Clock clock) {
         this.fileMetadataRepository = fileMetadataRepository;
         this.documentUsageClient = documentUsageClient;
         this.currentUser = currentUser;
         this.limits = limits;
+        this.uploadProperties = uploadProperties;
         this.clock = clock;
     }
 
@@ -56,7 +60,8 @@ public class UsageLimitService {
                 limited ? limits.uploadsPerDay() : 0,
                 storageBytes(),
                 limited ? limits.storageBytes() : 0,
-                resetsAt());
+                resetsAt(),
+                uploadProperties.getMaxFileSizeBytes());
     }
 
     /**

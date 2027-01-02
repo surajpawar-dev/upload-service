@@ -73,21 +73,25 @@ class S3StorageServiceTest {
     }
 
     @Test
-    void putLinksAreSignedForTheBucketAndKey() {
-        URL url = storage.presignPutObject(KEY, "application/pdf");
+    void putLinksAreSignedForTheBucketKeyAndSize() {
+        URL url = storage.presignPutObject(KEY, "application/pdf", 1234);
 
         assertThat(url.toString())
                 .contains("documents")
                 .contains("notes.pdf")
-                .contains("X-Amz-Signature");
+                .contains("X-Amz-Signature")
+                .containsPattern("X-Amz-SignedHeaders=[^&]*content-length");
         assertThat(storage.presignedUrlExpiresAt()).isAfter(Instant.now());
     }
 
     @Test
     void partLinksCarryTheUploadIdAndPartNumber() {
-        URL url = storage.presignUploadPart(KEY, "upload-1", 2);
+        URL url = storage.presignUploadPart(KEY, "upload-1", 2, 5_242_880);
 
-        assertThat(url.toString()).contains("uploadId=upload-1").contains("partNumber=2");
+        assertThat(url.toString())
+                .contains("uploadId=upload-1")
+                .contains("partNumber=2")
+                .containsPattern("X-Amz-SignedHeaders=[^&]*content-length");
     }
 
     @Test

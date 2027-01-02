@@ -95,7 +95,9 @@ class UploadFlowIT {
 
     static final LocalStackContainer LOCALSTACK =
             new LocalStackContainer(DockerImageName.parse("localstack/localstack:3"))
-                    .withServices(LocalStackContainer.Service.S3, LocalStackContainer.Service.SQS);
+                    .withServices(LocalStackContainer.Service.S3, LocalStackContainer.Service.SQS)
+                    // Check upload link signatures the way S3 does, so a signed size is enforced.
+                    .withEnv("S3_SKIP_SIGNATURE_VALIDATION", "0");
 
     static {
         OPENSEARCH.start();
@@ -260,6 +262,27 @@ class UploadFlowIT {
                 rest.getForEntity(UPLOADS + "/" + UUID.randomUUID(), String.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void aDirectUploadLargerThanDeclaredIsRefusedByStorage() throws Exception {
+        byte[] declared = pdf(64 * 1024);
+        JsonNode initiated = initiate(declared, UUID.randomUUID().toString());
+        assertThat(initiated.path("strategy").asText()).isEqualTo("DIRECT_S3");
+        String fileId = initiated.path("fileId").asText();
+
+        HttpResponse<String> put =
+                http.send(
+                        HttpRequest.newBuilder(URI.create(initiated.path("uploadUrl").asText()))
+                                .header("Content-Type", "application/pdf")
+                                .PUT(HttpRequest.BodyPublishers.ofByteArray(pdf(256 * 1024)))
+                                .build(),
+                        HttpResponse.BodyHandlers.ofString());
+
+        assertThat(put.statusCode()).isEqualTo(403);
+        ResponseEntity<String> completed =
+                rest.postForEntity(UPLOADS + "/" + fileId + "/complete", null, String.class);
+        assertThat(completed.getStatusCode().is4xxClientError()).isTrue();
     }
 
     @Test

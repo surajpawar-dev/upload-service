@@ -51,7 +51,7 @@ public class LocalObjectStorageService implements ObjectStorageService {
     }
 
     @Override
-    public URL presignPutObject(String objectKey, String contentType) {
+    public URL presignPutObject(String objectKey, String contentType, long contentLength) {
         return localUrl(objectKey);
     }
 
@@ -72,7 +72,8 @@ public class LocalObjectStorageService implements ObjectStorageService {
     }
 
     @Override
-    public URL presignUploadPart(String objectKey, String uploadId, int partNumber) {
+    public URL presignUploadPart(
+            String objectKey, String uploadId, int partNumber, long partLength) {
         return localUrl(objectKey + PART_SUFFIX + partNumber);
     }
 

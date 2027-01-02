@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -94,8 +95,8 @@ class FileUploadServiceTest {
         when(currentUser.id()).thenReturn(Optional.empty());
         when(storage.buildObjectKey(any(), any()))
                 .thenAnswer(call -> call.getArgument(0) + "/" + call.getArgument(1));
-        when(storage.presignPutObject(any(), any())).thenReturn(url("put"));
-        when(storage.presignUploadPart(any(), any(), anyInt())).thenReturn(url("part"));
+        when(storage.presignPutObject(any(), any(), anyLong())).thenReturn(url("put"));
+        when(storage.presignUploadPart(any(), any(), anyInt(), anyLong())).thenReturn(url("part"));
         when(storage.initiateMultipartUpload(any(), any())).thenReturn("upload-1");
         when(scanner.scan(any())).thenReturn(ScanVerdict.CLEAN);
     }

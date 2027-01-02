@@ -224,7 +224,7 @@ public class FileUploadService {
             case DIRECT_S3 -> {
                 URL uploadUrl =
                         objectStorageService.presignPutObject(
-                                document.getS3Key(), document.getContentType());
+                                document.getS3Key(), document.getContentType(), document.getSize());
                 yield baseResponse(document).uploadUrl(uploadUrl.toString()).build();
             }
             case MULTIPART -> {
@@ -248,7 +248,12 @@ public class FileUploadService {
                                                                         .presignUploadPart(
                                                                                 document.getS3Key(),
                                                                                 uploadId,
-                                                                                partNumber)
+                                                                                partNumber,
+                                                                                strategyEngine
+                                                                                        .partLength(
+                                                                                                document
+                                                                                                        .getSize(),
+                                                                                                partNumber))
                                                                         .toString())
                                                         .build())
                                 .toList();

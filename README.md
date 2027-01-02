@@ -526,6 +526,14 @@ Complete upload:
 POST /api/uploads/{fileId}/complete
 ```
 
+Sizes are checked at three points, so a large file never loads the service:
+
+1. The UI refuses a file over the size limit (from `GET /api/uploads/usage`, `maxFileSizeBytes`),
+   or of the wrong kind, before anything is sent.
+2. `initiate` refuses a declared `size` over `UPLOAD_MAX_FILE_SIZE_BYTES`.
+3. Every upload link is signed for exactly the declared size (each part link for its part's size),
+   so S3 answers `403` to a body of any other size and keeps none of it.
+
 The service verifies that the S3 object exists, then checks it before it is handed on, because the
 file never passed through the service:
 
@@ -636,9 +644,13 @@ document is deleted. If the processing service can't be reached, only the daily 
   "uploadLimit": 100,
   "storageBytes": 52428800,
   "storageLimitBytes": 1073741824,
-  "resetsAt": "2027-01-01T00:00:00Z"
+  "resetsAt": "2027-01-01T00:00:00Z",
+  "maxFileSizeBytes": 1048576000
 }
 ```
+
+`maxFileSizeBytes` is the largest single file, the same for everyone, so the UI can refuse a larger
+file before sending it.
 
 A limit of `0` means the caller has none. Admins and services have no limits.
 

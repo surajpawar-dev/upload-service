@@ -73,12 +73,16 @@ public class S3StorageService implements ObjectStorageService {
     }
 
     @Override
-    public URL presignPutObject(String s3Key, String contentType) {
+    public URL presignPutObject(String s3Key, String contentType, long contentLength) {
         PutObjectPresignRequest presignRequest =
                 PutObjectPresignRequest.builder()
                         .signatureDuration(signatureDuration())
                         .putObjectRequest(
-                                put -> put.bucket(bucketName()).key(s3Key).contentType(contentType))
+                                put ->
+                                        put.bucket(bucketName())
+                                                .key(s3Key)
+                                                .contentType(contentType)
+                                                .contentLength(contentLength))
                         .build();
 
         PresignedPutObjectRequest presignedRequest = s3Presigner.presignPutObject(presignRequest);
@@ -113,7 +117,7 @@ public class S3StorageService implements ObjectStorageService {
     }
 
     @Override
-    public URL presignUploadPart(String s3Key, String uploadId, int partNumber) {
+    public URL presignUploadPart(String s3Key, String uploadId, int partNumber, long partLength) {
         UploadPartPresignRequest request =
                 UploadPartPresignRequest.builder()
                         .signatureDuration(signatureDuration())
@@ -123,7 +127,8 @@ public class S3StorageService implements ObjectStorageService {
                                                 .bucket(bucketName())
                                                 .key(s3Key)
                                                 .uploadId(uploadId)
-                                                .partNumber(partNumber))
+                                                .partNumber(partNumber)
+                                                .contentLength(partLength))
                         .build();
 
         PresignedUploadPartRequest presignedRequest = s3Presigner.presignUploadPart(request);

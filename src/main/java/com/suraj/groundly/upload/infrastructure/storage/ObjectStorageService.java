@@ -14,13 +14,18 @@ public interface ObjectStorageService {
         return ObjectKeys.of(fileId, fileName);
     }
 
-    URL presignPutObject(String objectKey, String contentType);
+    /**
+     * A link the browser uploads the whole file to. The link is signed for exactly {@code
+     * contentLength} bytes, so storage refuses a file of another size before keeping any of it.
+     */
+    URL presignPutObject(String objectKey, String contentType, long contentLength);
 
     void uploadThroughBackend(String objectKey, String contentType, MultipartFile file);
 
     String initiateMultipartUpload(String objectKey, String contentType);
 
-    URL presignUploadPart(String objectKey, String uploadId, int partNumber);
+    /** A link for one part of a multipart upload, signed for exactly {@code partLength} bytes. */
+    URL presignUploadPart(String objectKey, String uploadId, int partNumber, long partLength);
 
     void completeMultipartUpload(
             String objectKey, String uploadId, List<CompletedPartRequest> partRequests);

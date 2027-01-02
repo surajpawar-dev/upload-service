@@ -190,13 +190,15 @@ class FileUploadControllerTest {
                                 100,
                                 2048,
                                 1_073_741_824,
-                                Instant.parse("2027-01-01T00:00:00Z")));
+                                Instant.parse("2027-01-01T00:00:00Z"),
+                                1_048_576_000));
 
         mvc.perform(get("/api/uploads/usage"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.uploadsToday").value(3))
                 .andExpect(jsonPath("$.uploadLimit").value(100))
-                .andExpect(jsonPath("$.storageBytes").value(2048));
+                .andExpect(jsonPath("$.storageBytes").value(2048))
+                .andExpect(jsonPath("$.maxFileSizeBytes").value(1_048_576_000));
     }
 
     private static FileMetadataResponse uploaded() {
