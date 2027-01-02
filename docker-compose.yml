@@ -23,7 +23,7 @@ x-spring-healthcheck: &spring-healthcheck
 
 services:
   localstack:
-    image: localstack/localstack:3
+    image: localstack/localstack:3.8.1
     environment:
       SERVICES: s3,sqs
       AWS_DEFAULT_REGION: us-east-1
@@ -40,7 +40,7 @@ services:
       retries: 30
 
   opensearch:
-    image: opensearchproject/opensearch:2
+    image: opensearchproject/opensearch:2.19.9
     environment:
       discovery.type: single-node
       plugins.security.disabled: "true"
