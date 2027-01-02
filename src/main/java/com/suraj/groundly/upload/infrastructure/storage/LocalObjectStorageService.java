@@ -6,6 +6,7 @@ import com.suraj.groundly.upload.dto.CompletedPartRequest;
 import com.suraj.groundly.upload.exception.InvalidUploadRequestException;
 import com.suraj.groundly.upload.exception.UploadStateException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.MalformedURLException;
 import java.net.URI;
@@ -84,6 +85,42 @@ public class LocalObjectStorageService implements ObjectStorageService {
     @Override
     public boolean objectExists(String objectKey) {
         return Files.isRegularFile(resolveObjectPath(objectKey));
+    }
+
+    @Override
+    public long objectSize(String objectKey) {
+        try {
+            return Files.size(resolveObjectPath(objectKey));
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+    }
+
+    @Override
+    public byte[] readHead(String objectKey, int bytes) {
+        try (InputStream in = Files.newInputStream(resolveObjectPath(objectKey))) {
+            return in.readNBytes(bytes);
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+    }
+
+    @Override
+    public InputStream openObject(String objectKey) {
+        try {
+            return Files.newInputStream(resolveObjectPath(objectKey));
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+    }
+
+    @Override
+    public void deleteObject(String objectKey) {
+        try {
+            Files.deleteIfExists(resolveObjectPath(objectKey));
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
     }
 
     @Override

@@ -107,6 +107,10 @@ public final class ApplicationConstants {
                 "The document-uploaded event could not be written as JSON";
         public static final String EVENT_PUBLISH_FAILED =
                 "The file could not be sent for processing. Call complete again to retry.";
+        public static final String STORED_FILE_MISMATCH =
+                "The uploaded file is not the kind or size that was declared, so it was removed";
+        public static final String FILE_INFECTED =
+                "The virus scanner flagged this file, so it was not kept";
 
         private ErrorMessage() {}
     }

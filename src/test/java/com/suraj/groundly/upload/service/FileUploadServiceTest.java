@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -21,6 +22,7 @@ import com.suraj.groundly.upload.dto.InitiateUploadRequest;
 import com.suraj.groundly.upload.dto.InitiateUploadResponse;
 import com.suraj.groundly.upload.exception.ErrorCode;
 import com.suraj.groundly.upload.exception.EventPublishException;
+import com.suraj.groundly.upload.exception.FileRejectedException;
 import com.suraj.groundly.upload.exception.InvalidUploadRequestException;
 import com.suraj.groundly.upload.exception.ResourceNotFoundException;
 import com.suraj.groundly.upload.exception.StorageException;
@@ -28,10 +30,13 @@ import com.suraj.groundly.upload.exception.UploadStateException;
 import com.suraj.groundly.upload.exception.UsageLimitException;
 import com.suraj.groundly.upload.infrastructure.opensearch.document.FileDocument;
 import com.suraj.groundly.upload.infrastructure.opensearch.service.repo.InMemoryFileMetadataRepository;
+import com.suraj.groundly.upload.infrastructure.scan.ScanVerdict;
+import com.suraj.groundly.upload.infrastructure.scan.VirusScanner;
 import com.suraj.groundly.upload.infrastructure.storage.ObjectStorageService;
 import com.suraj.groundly.upload.security.CurrentUser;
 import com.suraj.groundly.upload.service.usage.UploadCaller;
 import com.suraj.groundly.upload.service.usage.UsageLimitService;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.MalformedURLException;
 import java.net.URI;
@@ -63,6 +68,7 @@ class FileUploadServiceTest {
     private final UploadEventPublisher publisher = mock(UploadEventPublisher.class);
     private final CurrentUser currentUser = mock(CurrentUser.class);
     private final UsageLimitService usageLimits = mock(UsageLimitService.class);
+    private final VirusScanner scanner = mock(VirusScanner.class);
     private InMemoryFileMetadataRepository repository;
     private FileUploadService service;
 
@@ -82,6 +88,7 @@ class FileUploadServiceTest {
                         publisher,
                         properties,
                         new UploadCaller(currentUser, usageLimits),
+                        scanner,
                         Clock.fixed(NOW, ZoneOffset.UTC));
         when(currentUser.id()).thenReturn(Optional.empty());
         when(storage.buildObjectKey(any(), any()))
@@ -89,6 +96,7 @@ class FileUploadServiceTest {
         when(storage.presignPutObject(any(), any())).thenReturn(url("put"));
         when(storage.presignUploadPart(any(), any(), anyInt())).thenReturn(url("part"));
         when(storage.initiateMultipartUpload(any(), any())).thenReturn("upload-1");
+        when(scanner.scan(any())).thenReturn(ScanVerdict.CLEAN);
     }
 
     @Test
@@ -329,6 +337,7 @@ class FileUploadServiceTest {
     void directUploadCompletesOnceTheObjectIsInStorage() {
         String fileId = service.initiateUpload(request(DIRECT, "key-19")).getFileId();
         when(storage.objectExists(any())).thenReturn(true);
+        stored(DIRECT);
 
         assertThat(service.completeUpload(fileId).getStatus()).isEqualTo(UploadStatus.UPLOADED);
         assertThat(service.completeUpload(fileId).getStatus()).isEqualTo(UploadStatus.UPLOADED);
@@ -352,6 +361,7 @@ class FileUploadServiceTest {
         noChecksum.setChecksum(null);
         String fileId = service.initiateUpload(noChecksum).getFileId();
         when(storage.objectExists(any())).thenReturn(true);
+        stored(DIRECT);
 
         assertThatThrownBy(() -> service.completeUpload(fileId))
                 .isInstanceOf(InvalidUploadRequestException.class);
@@ -372,6 +382,7 @@ class FileUploadServiceTest {
     void multipartUploadIsAssembledAndHandedOn() {
         String fileId = service.initiateUpload(request(MULTIPART, "key-24")).getFileId();
         when(storage.objectExists(any())).thenReturn(false, true);
+        stored(MULTIPART);
 
         FileMetadataResponse response = service.completeMultipartUpload(fileId, parts());
 
@@ -383,6 +394,7 @@ class FileUploadServiceTest {
     void aRetryAfterAFailedHandOffDoesNotAssembleThePartsAgain() {
         String fileId = service.initiateUpload(request(MULTIPART, "key-25")).getFileId();
         when(storage.objectExists(any())).thenReturn(false, true, true, true);
+        stored(MULTIPART);
         doThrow(new EventPublishException("queue down"))
                 .doNothing()
                 .when(publisher)
@@ -418,12 +430,79 @@ class FileUploadServiceTest {
     void aFinishedUploadIsReturnedFromStartWithoutNewLinks() {
         String fileId = service.initiateUpload(request(DIRECT, "key-27")).getFileId();
         when(storage.objectExists(any())).thenReturn(true);
+        stored(DIRECT);
         service.completeUpload(fileId);
 
         InitiateUploadResponse again = service.initiateUpload(request(DIRECT, "key-27"));
 
         assertThat(again.getStatus()).isEqualTo(UploadStatus.UPLOADED);
         assertThat(again.getUploadUrl()).isNull();
+    }
+
+    @Test
+    void anInfectedSmallFileIsNotKept() {
+        String fileId = service.initiateUpload(request(SMALL, "key-40")).getFileId();
+        when(scanner.scan(any())).thenReturn(ScanVerdict.infected("Eicar-Test-Signature"));
+        MultipartFile file = pdf(PDF_BYTES);
+
+        assertThatThrownBy(() -> service.uploadThroughBackend(fileId, file))
+                .isInstanceOf(FileRejectedException.class);
+        verify(storage, never()).uploadThroughBackend(any(), any(), any());
+        assertThat(repository.findById(fileId).orElseThrow().getStatus())
+                .isEqualTo(UploadStatus.FAILED);
+    }
+
+    @Test
+    void aDirectUploadOfTheWrongKindIsRemoved() {
+        String fileId = service.initiateUpload(request(DIRECT, "key-41")).getFileId();
+        when(storage.objectExists(any())).thenReturn(true);
+        when(storage.objectSize(anyString())).thenReturn(DIRECT);
+        when(storage.readHead(anyString(), anyInt()))
+                .thenReturn("MZ not a pdf".getBytes(StandardCharsets.US_ASCII));
+
+        assertThatThrownBy(() -> service.completeUpload(fileId))
+                .isInstanceOf(FileRejectedException.class);
+        verify(storage).deleteObject(anyString());
+        verifyNoInteractions(publisher);
+        assertThat(repository.findById(fileId).orElseThrow().getStatus())
+                .isEqualTo(UploadStatus.FAILED);
+    }
+
+    @Test
+    void aDirectUploadOfADifferentSizeIsRemoved() {
+        String fileId = service.initiateUpload(request(DIRECT, "key-42")).getFileId();
+        when(storage.objectExists(any())).thenReturn(true);
+        when(storage.objectSize(anyString())).thenReturn(DIRECT * 10);
+        when(storage.readHead(anyString(), anyInt())).thenReturn(PDF_BYTES);
+
+        assertThatThrownBy(() -> service.completeUpload(fileId))
+                .isInstanceOf(FileRejectedException.class);
+        verify(storage).deleteObject(anyString());
+        verifyNoInteractions(scanner);
+    }
+
+    @Test
+    void anInfectedMultipartUploadIsRemovedAndNotHandedOn() {
+        String fileId = service.initiateUpload(request(MULTIPART, "key-43")).getFileId();
+        when(storage.objectExists(any())).thenReturn(false, true);
+        stored(MULTIPART);
+        when(scanner.scan(any())).thenReturn(ScanVerdict.infected("Win.Test.EICAR_HDB-1"));
+
+        CompleteMultipartUploadRequest parts = parts();
+
+        assertThatThrownBy(() -> service.completeMultipartUpload(fileId, parts))
+                .isInstanceOf(FileRejectedException.class);
+        verify(storage).deleteObject(anyString());
+        verifyNoInteractions(publisher);
+        assertThat(repository.findById(fileId).orElseThrow().getStatus())
+                .isEqualTo(UploadStatus.FAILED);
+    }
+
+    private void stored(long size) {
+        when(storage.objectSize(anyString())).thenReturn(size);
+        when(storage.readHead(anyString(), anyInt())).thenReturn(PDF_BYTES);
+        when(storage.openObject(anyString()))
+                .thenAnswer(call -> new ByteArrayInputStream(PDF_BYTES));
     }
 
     private static InitiateUploadRequest request(long size, String idempotencyKey) {

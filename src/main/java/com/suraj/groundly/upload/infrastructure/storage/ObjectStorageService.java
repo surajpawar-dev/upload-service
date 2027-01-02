@@ -1,6 +1,7 @@
 package com.suraj.groundly.upload.infrastructure.storage;
 
 import com.suraj.groundly.upload.dto.CompletedPartRequest;
+import java.io.InputStream;
 import java.net.URL;
 import java.time.Instant;
 import java.util.List;
@@ -25,6 +26,17 @@ public interface ObjectStorageService {
             String objectKey, String uploadId, List<CompletedPartRequest> partRequests);
 
     boolean objectExists(String objectKey);
+
+    /** Size of a stored file in bytes. */
+    long objectSize(String objectKey);
+
+    /** The first bytes of a stored file, or all of it when it is shorter. */
+    byte[] readHead(String objectKey, int bytes);
+
+    /** The whole stored file, to be read once and closed. */
+    InputStream openObject(String objectKey);
+
+    void deleteObject(String objectKey);
 
     Instant presignedUrlExpiresAt();
 }

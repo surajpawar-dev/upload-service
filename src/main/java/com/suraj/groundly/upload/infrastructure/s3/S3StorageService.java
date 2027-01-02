@@ -30,6 +30,8 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.CompletedPart;
 import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
@@ -47,6 +49,9 @@ import software.amazon.awssdk.services.s3.presigner.model.UploadPartPresignReque
         havingValue = ApplicationConstants.TRUE,
         matchIfMissing = true)
 public class S3StorageService implements ObjectStorageService {
+
+    /** A ranged read from the first byte; the last byte's index follows. */
+    private static final String RANGE_PREFIX = "bytes=0-";
 
     private final S3Client s3Client;
     private final S3Presigner s3Presigner;
@@ -173,6 +178,38 @@ public class S3StorageService implements ObjectStorageService {
                         throw ex;
                     }
                 });
+    }
+
+    @Override
+    public long objectSize(String s3Key) {
+        HeadObjectRequest request =
+                HeadObjectRequest.builder().bucket(bucketName()).key(s3Key).build();
+        return withS3(() -> s3Client.headObject(request).contentLength());
+    }
+
+    @Override
+    public byte[] readHead(String s3Key, int bytes) {
+        GetObjectRequest request =
+                GetObjectRequest.builder()
+                        .bucket(bucketName())
+                        .key(s3Key)
+                        .range(RANGE_PREFIX + (bytes - 1))
+                        .build();
+        return withS3(() -> s3Client.getObjectAsBytes(request).asByteArray());
+    }
+
+    @Override
+    public InputStream openObject(String s3Key) {
+        GetObjectRequest request =
+                GetObjectRequest.builder().bucket(bucketName()).key(s3Key).build();
+        return withS3(() -> s3Client.getObject(request));
+    }
+
+    @Override
+    public void deleteObject(String s3Key) {
+        DeleteObjectRequest request =
+                DeleteObjectRequest.builder().bucket(bucketName()).key(s3Key).build();
+        withS3(() -> s3Client.deleteObject(request));
     }
 
     @Override

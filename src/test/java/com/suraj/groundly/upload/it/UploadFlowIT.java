@@ -10,6 +10,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -36,6 +37,7 @@ import org.springframework.util.MultiValueMap;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.localstack.LocalStackContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -47,7 +49,8 @@ import software.amazon.awssdk.services.sqs.model.Message;
 /**
  * Runs each upload path against real OpenSearch, S3 and SQS: a small file through the backend, a
  * larger one straight to S3, and a big one in parts. Each must land in S3, be recorded as uploaded
- * and announce itself on the document-uploaded queue.
+ * and announce itself on the document-uploaded queue. A real ClamAV daemon scans every file; it
+ * knows two test-only signatures, so the two "marked" files below count as infected.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class UploadFlowIT {
@@ -71,6 +74,25 @@ class UploadFlowIT {
                                     .forPort(9200)
                                     .withStartupTimeout(Duration.ofMinutes(3)));
 
+    private static final int MARKED_SMALL_SIZE = 600;
+    private static final int MARKED_DIRECT_SIZE = 48 * 1024;
+
+    static final GenericContainer<?> CLAMAV =
+            new GenericContainer<>("clamav/clamav:1.5.5")
+                    .withCopyToContainer(
+                            Transferable.of(
+                                    signature(marked(MARKED_SMALL_SIZE), "Small")
+                                            + signature(marked(MARKED_DIRECT_SIZE), "Direct")),
+                            "/var/lib/clamav/groundly-test.hdb")
+                    // Start clamd alone with the test signatures, without downloading the real
+                    // ones.
+                    .withCreateContainerCmdModifier(
+                            cmd -> cmd.withEntrypoint("clamd").withCmd("--foreground"))
+                    .withExposedPorts(3310)
+                    .waitingFor(
+                            Wait.forLogMessage(".*Self checking every.*", 1)
+                                    .withStartupTimeout(Duration.ofMinutes(3)));
+
     static final LocalStackContainer LOCALSTACK =
             new LocalStackContainer(DockerImageName.parse("localstack/localstack:3"))
                     .withServices(LocalStackContainer.Service.S3, LocalStackContainer.Service.SQS);
@@ -78,6 +100,7 @@ class UploadFlowIT {
     static {
         OPENSEARCH.start();
         LOCALSTACK.start();
+        CLAMAV.start();
         System.setProperty("aws.accessKeyId", LOCALSTACK.getAccessKey());
         System.setProperty("aws.secretAccessKey", LOCALSTACK.getSecretKey());
     }
@@ -103,6 +126,9 @@ class UploadFlowIT {
         registry.add("upload.multipart-min-bytes", () -> String.valueOf(MULTIPART_MIN));
         registry.add("upload.multipart-part-size-bytes", () -> String.valueOf(PART_SIZE));
         registry.add("security.jwt.enabled", () -> "false");
+        registry.add("app.virus-scan.enabled", () -> "true");
+        registry.add("app.virus-scan.host", CLAMAV::getHost);
+        registry.add("app.virus-scan.port", () -> String.valueOf(CLAMAV.getMappedPort(3310)));
     }
 
     @Autowired private TestRestTemplate rest;
@@ -245,6 +271,115 @@ class UploadFlowIT {
                 rest.postForEntity(UPLOADS + "/" + fileId + "/complete", null, String.class);
 
         assertThat(response.getStatusCode().is4xxClientError()).isTrue();
+    }
+
+    @Test
+    void aMarkedSmallFileIsNotKept() throws Exception {
+        byte[] file = marked(MARKED_SMALL_SIZE);
+        JsonNode initiated = initiate(file, UUID.randomUUID().toString());
+        assertThat(initiated.path("strategy").asText()).isEqualTo("BACKEND");
+        String fileId = initiated.path("fileId").asText();
+
+        ResponseEntity<String> uploaded =
+                rest.postForEntity(UPLOADS + "/" + fileId + "/content", form(file), String.class);
+
+        assertThat(uploaded.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+        assertThat(status(fileId)).isEqualTo("FAILED");
+    }
+
+    @Test
+    void aMarkedFileSentStraightToS3IsRemoved() throws Exception {
+        byte[] file = marked(MARKED_DIRECT_SIZE);
+        JsonNode initiated = initiate(file, UUID.randomUUID().toString());
+        assertThat(initiated.path("strategy").asText()).isEqualTo("DIRECT_S3");
+        String fileId = initiated.path("fileId").asText();
+        put(initiated.path("uploadUrl").asText(), file);
+
+        ResponseEntity<String> completed =
+                rest.postForEntity(UPLOADS + "/" + fileId + "/complete", null, String.class);
+
+        assertThat(completed.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+        assertRemoved(fileId);
+    }
+
+    @Test
+    void aFileOfAnotherKindSentStraightToS3IsRemoved() throws Exception {
+        byte[] declared = pdf(64 * 1024);
+        JsonNode initiated = initiate(declared, UUID.randomUUID().toString());
+        String fileId = initiated.path("fileId").asText();
+        byte[] program = declared.clone();
+        program[0] = 'M';
+        program[1] = 'Z';
+        program[2] = 0;
+        put(initiated.path("uploadUrl").asText(), program);
+
+        ResponseEntity<String> completed =
+                rest.postForEntity(UPLOADS + "/" + fileId + "/complete", null, String.class);
+
+        assertThat(completed.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+        assertRemoved(fileId);
+    }
+
+    private void assertRemoved(String fileId) throws Exception {
+        JsonNode metadata =
+                mapper.readTree(rest.getForObject(UPLOADS + "/" + fileId, String.class));
+        assertThat(metadata.path("status").asText()).isEqualTo("FAILED");
+        String key = metadata.path("s3Key").asText();
+        try (S3Client s3 = s3()) {
+            assertThat(s3.listObjectsV2(request -> request.bucket(BUCKET).prefix(key)).contents())
+                    .isEmpty();
+        }
+    }
+
+    private String status(String fileId) throws Exception {
+        return mapper.readTree(rest.getForObject(UPLOADS + "/" + fileId, String.class))
+                .path("status")
+                .asText();
+    }
+
+    private void put(String url, byte[] content) throws Exception {
+        HttpResponse<String> put =
+                http.send(
+                        HttpRequest.newBuilder(URI.create(url))
+                                .header("Content-Type", "application/pdf")
+                                .PUT(HttpRequest.BodyPublishers.ofByteArray(content))
+                                .build(),
+                        HttpResponse.BodyHandlers.ofString());
+        assertThat(put.statusCode()).isEqualTo(200);
+    }
+
+    private static HttpEntity<MultiValueMap<String, Object>> form(byte[] content) {
+        MultiValueMap<String, Object> form = new LinkedMultiValueMap<>();
+        form.add(
+                "file",
+                new ByteArrayResource(content) {
+                    @Override
+                    public String getFilename() {
+                        return "marked.pdf";
+                    }
+                });
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.MULTIPART_FORM_DATA);
+        return new HttpEntity<>(form, headers);
+    }
+
+    /** A PDF-looking file with its own filler, so only these files match the test signatures. */
+    private static byte[] marked(int size) {
+        byte[] bytes = pdf(size);
+        for (int i = 16; i < size; i++) {
+            bytes[i] = (byte) ('A' + i % 26);
+        }
+        return bytes;
+    }
+
+    /** One ClamAV hash signature line: md5, size and a name. */
+    private static String signature(byte[] content, String name) {
+        try {
+            String md5 = HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(content));
+            return md5 + ":" + content.length + ":Groundly.Test." + name + "\n";
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException(ex);
+        }
     }
 
     private void assertUploaded(String fileId, long size) throws Exception {

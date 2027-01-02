@@ -16,7 +16,9 @@ public enum ErrorCode implements ApiErrorCode {
     STORAGE_LIMIT_REACHED(HttpStatus.TOO_MANY_REQUESTS, "Storage limit reached"),
     LINK_NOT_ALLOWED(HttpStatus.BAD_REQUEST, "This link can't be imported"),
     LINK_IMPORT_FAILED(HttpStatus.UNPROCESSABLE_ENTITY, "The link could not be imported"),
-    LINK_IMPORT_DISABLED(HttpStatus.NOT_FOUND, "Importing from links is turned off");
+    LINK_IMPORT_DISABLED(HttpStatus.NOT_FOUND, "Importing from links is turned off"),
+    FILE_REJECTED(HttpStatus.UNPROCESSABLE_ENTITY, "The file was rejected"),
+    VIRUS_SCAN_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "The virus scanner is unavailable");
 
     private final HttpStatus status;
     private final String title;

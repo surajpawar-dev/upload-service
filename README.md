@@ -238,6 +238,9 @@ support. `.env` is git-ignored.
 | `UPLOAD_DAILY_LIMIT` | `100` | Uploads one signed-in person may start each day; `0` turns the limit off. Admins and services have none |
 | `STORAGE_LIMIT_BYTES` | `1073741824` (1 GB) | Total size of the documents one person may keep; `0` turns the limit off |
 | `USAGE_TIME_ZONE` | `UTC` | Where the day starts and ends for the daily limit |
+| `VIRUS_SCAN_ENABLED` | `false` | Send every file to a ClamAV daemon before it is kept. See [Virus scan](#virus-scan) |
+| `CLAMAV_HOST` / `CLAMAV_PORT` | `localhost` / `3310` | Where clamd listens |
+| `CLAMAV_READ_TIMEOUT` | `2m` | How long to wait for a verdict. A 1 GB file can take several minutes |
 | `STORAGE_LOCAL_DIRECTORY` | `./data/uploads` | Folder used when `AWS_S3_ENABLED=false` |
 | `SECURITY_JWT_ENABLED` | `false` (`true` in dev, sit, uat and prod) | Require a token from `groundly-auth-service` on every API call. Health and API docs stay open |
 | `SECURITY_JWT_ISSUER_URI` | `http://localhost:8084` | Expected `iss` claim. Must equal `AUTH_ISSUER` on the auth service |
@@ -521,7 +524,16 @@ Complete upload:
 POST /api/uploads/{fileId}/complete
 ```
 
-The service verifies that the S3 object exists, marks metadata as `UPLOADED`, and publishes an upload-completed event.
+The service verifies that the S3 object exists, then checks it before it is handed on, because the
+file never passed through the service:
+
+- its size must match the `size` sent to `initiate`,
+- its first bytes must match the declared type (a `.pdf` must start like a PDF, and so on), and
+- when `VIRUS_SCAN_ENABLED=true`, ClamAV must find it clean.
+
+A file that fails is deleted from S3, marked `FAILED` and answered with `422 FILE_REJECTED`. A file
+that passes is marked `UPLOADED` and an upload-completed event is published. The multipart flow
+runs the same checks once the parts are joined.
 
 ## Multipart Upload Flow
 
@@ -601,8 +613,10 @@ Common status codes:
 | `400` | Validation failed or invalid upload request. |
 | `404` | Metadata or S3 object was not found. |
 | `409` | Upload state conflict, wrong upload strategy, or idempotency key conflict. |
+| `422` | `FILE_REJECTED`: the file is not the kind or size that was declared, or the virus scanner flagged it. Nothing was kept. |
 | `429` | `UPLOAD_LIMIT_REACHED` or `STORAGE_LIMIT_REACHED`: the person reached a usage limit. `detail` says what to do. |
 | `500` | Unexpected server error. |
+| `503` | `VIRUS_SCAN_UNAVAILABLE`: scanning is on but ClamAV could not be reached or gave no verdict. Try again later. |
 
 ## Usage limits
 
@@ -625,6 +639,25 @@ document is deleted. If the processing service can't be reached, only the daily 
 ```
 
 A limit of `0` means the caller has none. Admins and services have no limits.
+
+## Virus scan
+
+Off by default, so the service runs without ClamAV. With `VIRUS_SCAN_ENABLED=true` every file is
+streamed to clamd's `INSTREAM` command before it is kept: small files as they arrive, files sent
+straight to S3 when `complete` is called. An infected file is never stored (or is deleted from S3)
+and gets `422 FILE_REJECTED`. If clamd is down the upload fails with `503` rather than skipping the
+scan.
+
+Locally, start the scanner with the platform's `scan` profile:
+
+```bash
+VIRUS_SCAN_ENABLED=true docker compose --profile scan up -d
+```
+
+The first start downloads the virus signatures, which takes a few minutes. clamd must accept files
+as large as `UPLOAD_MAX_FILE_SIZE_BYTES`, so raise its `StreamMaxLength`, `MaxFileSize` and
+`MaxScanSize` to match (the compose file sets 1024M). In the cloud run clamd as its own service next
+to this one and keep its signatures up to date with `freshclam`.
 
 ## Idempotency Behavior
 

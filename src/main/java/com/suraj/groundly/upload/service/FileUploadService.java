@@ -6,11 +6,15 @@ import com.suraj.groundly.upload.common.enums.UploadStatus;
 import com.suraj.groundly.upload.common.enums.UploadStrategy;
 import com.suraj.groundly.upload.common.properties.UploadProperties;
 import com.suraj.groundly.upload.dto.*;
+import com.suraj.groundly.upload.exception.FileRejectedException;
 import com.suraj.groundly.upload.exception.InvalidUploadRequestException;
 import com.suraj.groundly.upload.exception.ResourceNotFoundException;
+import com.suraj.groundly.upload.exception.StorageException;
 import com.suraj.groundly.upload.exception.UploadStateException;
 import com.suraj.groundly.upload.infrastructure.opensearch.document.FileDocument;
 import com.suraj.groundly.upload.infrastructure.opensearch.service.repo.FileMetadataRepository;
+import com.suraj.groundly.upload.infrastructure.scan.ScanVerdict;
+import com.suraj.groundly.upload.infrastructure.scan.VirusScanner;
 import com.suraj.groundly.upload.infrastructure.storage.ObjectStorageService;
 import com.suraj.groundly.upload.platform.aop.Audited;
 import com.suraj.groundly.upload.service.usage.UploadCaller;
@@ -48,6 +52,7 @@ public class FileUploadService {
     private final UploadEventPublisher uploadEventPublisher;
     private final UploadProperties uploadProperties;
     private final UploadCaller caller;
+    private final VirusScanner virusScanner;
     private final Clock clock;
 
     public FileUploadService(
@@ -57,6 +62,7 @@ public class FileUploadService {
             UploadEventPublisher uploadEventPublisher,
             UploadProperties uploadProperties,
             UploadCaller caller,
+            VirusScanner virusScanner,
             Clock clock) {
         this.strategyEngine = strategyEngine;
         this.objectStorageService = objectStorageService;
@@ -64,6 +70,7 @@ public class FileUploadService {
         this.uploadEventPublisher = uploadEventPublisher;
         this.uploadProperties = uploadProperties;
         this.caller = caller;
+        this.virusScanner = virusScanner;
         this.clock = clock;
     }
 
@@ -132,6 +139,7 @@ public class FileUploadService {
                     ApplicationConstants.ErrorMessage.BACKEND_UPLOAD_NOT_ALLOWED);
         }
         validateBackendFile(file);
+        rejectIfInfected(scan(file), document);
         document.setChecksum(sha256(file));
 
         document.setStatus(UploadStatus.UPLOADING);
@@ -164,6 +172,7 @@ public class FileUploadService {
                     ApplicationConstants.ErrorMessage.MULTIPART_UPLOAD_REQUIRED);
         }
         verifyObjectExists(document);
+        inspectStoredFile(document);
         validateChecksumPresent(document);
         return markUploaded(document);
     }
@@ -188,6 +197,7 @@ public class FileUploadService {
                         document.getS3Key(), document.getUploadId(), request.getParts());
             }
             verifyObjectExists(document);
+            inspectStoredFile(document);
             validateChecksumPresent(document);
             log.info(
                     "Multipart upload completed fileId={} partCount={}",
@@ -295,6 +305,71 @@ public class FileUploadService {
             fileMetadataRepository.save(document);
             throw new ResourceNotFoundException(
                     ApplicationConstants.ErrorMessage.S3_OBJECT_NOT_FOUND);
+        }
+    }
+
+    /**
+     * A file sent straight to S3 never passed through this service, so it is checked here before it
+     * is handed on: its size and first bytes must match what was declared, and the virus scanner
+     * must find it clean. A file that fails is removed from storage.
+     */
+    private void inspectStoredFile(FileDocument document) {
+        String key = document.getS3Key();
+        boolean sizeMatches = objectStorageService.objectSize(key) == document.getSize();
+        boolean kindMatches =
+                sizeMatches
+                        && SupportedFileType.of(document.getFileName(), document.getContentType())
+                                .map(
+                                        type ->
+                                                type.matchesContent(
+                                                        objectStorageService.readHead(
+                                                                key,
+                                                                SupportedFileType.SNIFF_BYTES)))
+                                .orElse(false);
+        if (!kindMatches) {
+            log.warn(
+                    "Stored file does not match its declared type or size fileId={}",
+                    document.getFileId());
+            reject(document, ApplicationConstants.ErrorMessage.STORED_FILE_MISMATCH);
+        }
+        ScanVerdict verdict;
+        try (InputStream content = objectStorageService.openObject(key)) {
+            verdict = virusScanner.scan(content);
+        } catch (IOException ex) {
+            throw new StorageException(ApplicationConstants.ErrorMessage.STORAGE_FAILED, ex);
+        }
+        if (!verdict.clean()) {
+            log.warn(
+                    "Virus scanner flagged fileId={} threat={}",
+                    document.getFileId(),
+                    verdict.threat());
+            reject(document, ApplicationConstants.ErrorMessage.FILE_INFECTED);
+        }
+    }
+
+    private void reject(FileDocument document, String message) {
+        objectStorageService.deleteObject(document.getS3Key());
+        markFailed(document);
+        throw new FileRejectedException(message);
+    }
+
+    private ScanVerdict scan(MultipartFile file) {
+        try (InputStream content = file.getInputStream()) {
+            return virusScanner.scan(content);
+        } catch (IOException ex) {
+            throw new InvalidUploadRequestException(
+                    ApplicationConstants.ErrorMessage.BACKEND_FILE_METADATA_MISMATCH);
+        }
+    }
+
+    private void rejectIfInfected(ScanVerdict verdict, FileDocument document) {
+        if (!verdict.clean()) {
+            log.warn(
+                    "Virus scanner flagged fileId={} threat={}",
+                    document.getFileId(),
+                    verdict.threat());
+            markFailed(document);
+            throw new FileRejectedException(ApplicationConstants.ErrorMessage.FILE_INFECTED);
         }
     }
 
