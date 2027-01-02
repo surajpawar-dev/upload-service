@@ -7,6 +7,7 @@ import com.suraj.groundly.upload.dto.InitiateUploadResponse;
 import com.suraj.groundly.upload.exception.ErrorCode;
 import com.suraj.groundly.upload.platform.aop.Audited;
 import com.suraj.groundly.upload.service.FileUploadService;
+import com.suraj.groundly.upload.service.usage.UploadCaller;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -35,6 +36,7 @@ public class LinkImportService {
     private final RemoteFileFetcher fetcher;
     private final ImportedFileNamer namer;
     private final FileUploadService uploads;
+    private final UploadCaller caller;
 
     public LinkImportService(
             LinkImportProperties properties,
@@ -42,13 +44,15 @@ public class LinkImportService {
             LinkResolver resolver,
             RemoteFileFetcher fetcher,
             ImportedFileNamer namer,
-            FileUploadService uploads) {
+            FileUploadService uploads,
+            UploadCaller caller) {
         this.properties = properties;
         this.uploadProperties = uploadProperties;
         this.resolver = resolver;
         this.fetcher = fetcher;
         this.namer = namer;
         this.uploads = uploads;
+        this.caller = caller;
     }
 
     @Audited(action = AUDIT_IMPORT)
@@ -57,6 +61,8 @@ public class LinkImportService {
             throw new LinkImportException(ErrorCode.LINK_IMPORT_DISABLED, ImportMessages.DISABLED);
         }
         ResolvedLink link = resolver.resolve(request.url());
+        // Checked before the download, so someone out of uploads cannot keep the server fetching.
+        caller.checkCanImport(caller.id().orElse(request.uploadedBy()));
         long maxBytes =
                 Math.min(
                         properties.getMaxBytes(),

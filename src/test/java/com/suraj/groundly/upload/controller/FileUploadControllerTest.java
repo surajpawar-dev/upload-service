@@ -19,13 +19,16 @@ import com.suraj.groundly.upload.dto.InitiateUploadResponse;
 import com.suraj.groundly.upload.dto.UploadUsageResponse;
 import com.suraj.groundly.upload.exception.ErrorCode;
 import com.suraj.groundly.upload.exception.EventPublishException;
+import com.suraj.groundly.upload.exception.FileRejectedException;
 import com.suraj.groundly.upload.exception.ResourceNotFoundException;
+import com.suraj.groundly.upload.exception.TooManyRequestsException;
 import com.suraj.groundly.upload.exception.UploadStateException;
 import com.suraj.groundly.upload.exception.UsageLimitException;
 import com.suraj.groundly.upload.platform.config.PlatformWebConfig;
 import com.suraj.groundly.upload.platform.security.ProblemSecurityHandlers;
 import com.suraj.groundly.upload.service.FileUploadService;
 import com.suraj.groundly.upload.service.usage.UsageLimitService;
+import java.time.Duration;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -147,6 +150,35 @@ class FileUploadControllerTest {
                 .andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.code").value("UPLOAD_LIMIT_REACHED"))
                 .andExpect(jsonPath("$.detail").value("You have used all 100 uploads"));
+    }
+
+    @Test
+    void tooManyUploadsAtOnceIs429WithRetryAfter() throws Exception {
+        when(service.initiateUpload(any()))
+                .thenThrow(
+                        new TooManyRequestsException(
+                                ErrorCode.TOO_MANY_UPLOADS,
+                                "Please wait 41 seconds and try again.",
+                                Duration.ofMillis(40_200)));
+
+        mvc.perform(
+                        post("/api/uploads/initiate")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(START))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", "41"))
+                .andExpect(jsonPath("$.code").value("TOO_MANY_UPLOADS"))
+                .andExpect(jsonPath("$.detail").value("Please wait 41 seconds and try again."));
+    }
+
+    @Test
+    void aRejectedFileIs422() throws Exception {
+        when(service.completeUpload("file-1"))
+                .thenThrow(new FileRejectedException("The virus scanner flagged this file"));
+
+        mvc.perform(post("/api/uploads/file-1/complete"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("FILE_REJECTED"));
     }
 
     @Test

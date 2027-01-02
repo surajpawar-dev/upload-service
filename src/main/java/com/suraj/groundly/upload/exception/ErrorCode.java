@@ -14,6 +14,8 @@ public enum ErrorCode implements ApiErrorCode {
     EVENT_PUBLISH_FAILED(HttpStatus.SERVICE_UNAVAILABLE, "File could not be sent for processing"),
     UPLOAD_LIMIT_REACHED(HttpStatus.TOO_MANY_REQUESTS, "Daily upload limit reached"),
     STORAGE_LIMIT_REACHED(HttpStatus.TOO_MANY_REQUESTS, "Storage limit reached"),
+    TOO_MANY_UPLOADS(HttpStatus.TOO_MANY_REQUESTS, "Too many uploads at once"),
+    TOO_MANY_IMPORTS(HttpStatus.TOO_MANY_REQUESTS, "Too many imports at once"),
     LINK_NOT_ALLOWED(HttpStatus.BAD_REQUEST, "This link can't be imported"),
     LINK_IMPORT_FAILED(HttpStatus.UNPROCESSABLE_ENTITY, "The link could not be imported"),
     LINK_IMPORT_DISABLED(HttpStatus.NOT_FOUND, "Importing from links is turned off"),

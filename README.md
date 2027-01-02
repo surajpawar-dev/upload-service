@@ -237,6 +237,8 @@ support. `.env` is git-ignored.
 | `UPLOAD_MAX_FILE_SIZE_BYTES` | `1048576000` (1 GB) | Largest accepted file |
 | `UPLOAD_DAILY_LIMIT` | `100` | Uploads one signed-in person may start each day; `0` turns the limit off. Admins and services have none |
 | `STORAGE_LIMIT_BYTES` | `1073741824` (1 GB) | Total size of the documents one person may keep; `0` turns the limit off |
+| `UPLOAD_BURST_LIMIT` / `IMPORT_BURST_LIMIT` | `20` / `5` | Uploads and link imports one person may start per `USAGE_BURST_WINDOW`; `0` turns one off. See [Usage limits](#usage-limits) |
+| `USAGE_BURST_WINDOW` | `PT1M` | Length of the short-term window |
 | `USAGE_TIME_ZONE` | `UTC` | Where the day starts and ends for the daily limit |
 | `VIRUS_SCAN_ENABLED` | `false` | Send every file to a ClamAV daemon before it is kept. See [Virus scan](#virus-scan) |
 | `CLAMAV_HOST` / `CLAMAV_PORT` | `localhost` / `3310` | Where clamd listens |
@@ -614,7 +616,7 @@ Common status codes:
 | `404` | Metadata or S3 object was not found. |
 | `409` | Upload state conflict, wrong upload strategy, or idempotency key conflict. |
 | `422` | `FILE_REJECTED`: the file is not the kind or size that was declared, or the virus scanner flagged it. Nothing was kept. |
-| `429` | `UPLOAD_LIMIT_REACHED` or `STORAGE_LIMIT_REACHED`: the person reached a usage limit. `detail` says what to do. |
+| `429` | `UPLOAD_LIMIT_REACHED` or `STORAGE_LIMIT_REACHED`: the person reached a usage limit. `TOO_MANY_UPLOADS` or `TOO_MANY_IMPORTS`: too many in a short time, with `Retry-After`. `detail` says what to do. |
 | `500` | Unexpected server error. |
 | `503` | `VIRUS_SCAN_UNAVAILABLE`: scanning is on but ClamAV could not be reached or gave no verdict. Try again later. |
 
@@ -639,6 +641,13 @@ document is deleted. If the processing service can't be reached, only the daily 
 ```
 
 A limit of `0` means the caller has none. Admins and services have no limits.
+
+On top of the daily count, a short-term limit stops a flood: each person may start
+`UPLOAD_BURST_LIMIT` uploads (default 20) and `IMPORT_BURST_LIMIT` link imports (default 5) per
+`USAGE_BURST_WINDOW` (default one minute). Past it the answer is `429 TOO_MANY_UPLOADS` or
+`429 TOO_MANY_IMPORTS` with a `Retry-After` header in seconds. A link import is checked against the
+daily count and its short-term limit before anything is downloaded. These counts are kept in
+memory, so with several instances each one counts on its own.
 
 ## Virus scan
 

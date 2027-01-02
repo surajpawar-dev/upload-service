@@ -34,6 +34,7 @@ import com.suraj.groundly.upload.infrastructure.scan.ScanVerdict;
 import com.suraj.groundly.upload.infrastructure.scan.VirusScanner;
 import com.suraj.groundly.upload.infrastructure.storage.ObjectStorageService;
 import com.suraj.groundly.upload.security.CurrentUser;
+import com.suraj.groundly.upload.service.usage.BurstLimiter;
 import com.suraj.groundly.upload.service.usage.UploadCaller;
 import com.suraj.groundly.upload.service.usage.UsageLimitService;
 import java.io.ByteArrayInputStream;
@@ -87,7 +88,7 @@ class FileUploadServiceTest {
                         repository,
                         publisher,
                         properties,
-                        new UploadCaller(currentUser, usageLimits),
+                        new UploadCaller(currentUser, usageLimits, mock(BurstLimiter.class)),
                         scanner,
                         Clock.fixed(NOW, ZoneOffset.UTC));
         when(currentUser.id()).thenReturn(Optional.empty());
